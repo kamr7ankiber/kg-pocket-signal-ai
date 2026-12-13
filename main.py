@@ -134,8 +134,19 @@ def analyse():
 def home():return send_from_directory("static","index.html")
 @app.get("/api/signal")
 def signal():
-    try:return jsonify({"ok":True,"data":analyse()})
-    except Exception as e:return jsonify({"ok":False,"error":str(e),"signal":"WAIT"}),503
+    try:
+        response=jsonify({"ok":True,"data":analyse()})
+        response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"]="no-cache"
+        response.headers["Expires"]="0"
+        return response
+    except Exception as e:
+        response=jsonify({"ok":False,"error":str(e),"signal":"WAIT"})
+        response.status_code=503
+        response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"]="no-cache"
+        response.headers["Expires"]="0"
+        return response
 @app.get("/health")
 def health():return jsonify({"ok":True,"service":"KG POCKET SIGNAL AI","mode":"read-only"})
 if __name__=="__main__":app.run(host="0.0.0.0",port=int(os.getenv("PORT","8080")))
