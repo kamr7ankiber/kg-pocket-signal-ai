@@ -269,6 +269,12 @@ def analyse(symbol):
     add(price > float(last["open"]) and body_ratio >= 0.5 and momentum_up, 10, "BUY", "Güclü yaşıl şam və momentum")
     add(price < float(last["open"]) and body_ratio >= 0.5 and momentum_down, 10, "SELL", "Güclü qırmızı şam və momentum")
 
+    # RSI extremes are reversal evidence only when price rejects a band and MACD confirms.
+    upper_rejection = float(last["high"]) >= bands[1] and price < float(last["open"])
+    lower_rejection = float(last["low"]) <= bands[2] and price > float(last["open"])
+    add(strength >= 75 and upper_rejection and macd_hist < 0, 10, "SELL", "RSI yüksək + Bollinger yuxarı zolaqdan rədd + MACD mənfi")
+    add(strength <= 25 and lower_rejection and macd_hist > 0, 10, "BUY", "RSI aşağı + Bollinger aşağı zolaqdan sıçrayış + MACD müsbət")
+
     # Avoid flat, overextended, or unusually volatile conditions.
     if trend_strength < 16:
         return None, f"Trend zəifdir (ADX {trend_strength:.1f}); GÖZLƏ."
@@ -299,18 +305,44 @@ def analyse(symbol):
     if isinstance(payout, dict) and payout.get("active") is False:
         return None, "Aktiv hazırda ticarət üçün bağlı görünür."
 
+    direction_label = "AŞAĞI (PUT)" if direction == "SELL" else "YUXARI (CALL)" if direction == "BUY" else "GÖZLƏ (WAIT)"
+    strength_label = "ÇOX GÜCLÜ" if score >= 75 else "ORTA" if score >= 55 else "ZƏİF"
+    rsi_label = "AŞIRI ALIŞ" if strength >= 70 else "AŞIRI SATIŞ" if strength <= 30 else "NEYTRAL"
+    macd_label = "MƏNFİ İMPULS" if macd_line < 0 and macd_hist < 0 else "MÜSBƏT İMPULS" if macd_line > 0 and macd_hist > 0 else "QARIŞIQ"
+    bb_label = "YUXARI ZOLAQDA" if price >= bands[1] else "AŞAĞI ZOLAQDA" if price <= bands[2] else "ORTA ZONADA"
+    trend5 = "YUXARI" if e5_fast > e5_slow else "AŞAĞI" if e5_fast < e5_slow else "NEYTRAL"
+    trend15 = "YUXARI" if e15_fast > e15_slow else "AŞAĞI" if e15_fast < e15_slow else "NEYTRAL"
+    volume_values = [float(x.get("volume")) for x in closed[-21:] if x.get("volume") is not None]
+    volume_line = "Həcm: mənbədə məlumat yoxdur"
+    if len(volume_values) >= 6:
+        avg_volume = sum(volume_values[:-1]) / len(volume_values[:-1])
+        current_volume = volume_values[-1]
+        volume_line = f"Həcm: {current_volume:.2f} | Orta: {avg_volume:.2f} | {'YÜKSƏK' if avg_volume and current_volume > avg_volume * 1.2 else 'NORMAL/AŞAĞI'}"
     details = (
-        f"Analiz balı: {score}/85 (qazanc ehtimalı deyil)\n"
-        f"RSI: {strength:.1f} | Stochastic: {stoch:.1f} | ADX: {trend_strength:.1f}\n"
-        f"EMA 9/21/50: {'yuxarı' if e9 > e21 > e50 else 'aşağı' if e9 < e21 < e50 else 'qarışıq'}\n"
-        f"5m trend: {'BUY' if e5_fast > e5_slow else 'SELL' if e5_fast < e5_slow else 'neytral'} | 15m trend: {'BUY' if e15_fast > e15_slow else 'SELL' if e15_fast < e15_slow else 'neytral'}\n"
-        f"AI səsverməsi: BUY {buy_votes}/3 | SELL {sell_votes}/3 (minimum 2/3)\n"
-        f"MACD histogramı: {macd_hist:.6g}\n"
-        f"Təsdiqlər: {', '.join(reasons) if reasons else 'güclü təsdiq yoxdur'}"
+        f"🎯 KG POCKET SIGNAL AI — YENİ ANALİZ\\n"
+        f"━━━━━━━━━━━━━━━━\\n"
+        f"💱 Cütlük: {symbol}\\n"
+        f"⏱ Müddət: M1\\n"
+        f"💵 Cari qiymət: {price:.6g}\\n"
+        f"📢 İstiqamət: {direction_label}\\n"
+        f"🔥 Analiz gücü: {score}/85 — {strength_label} (faiz/proqnoz deyil)\\n"
+        f"📡 Mənbə: OTCFeed · OHLC texniki analiz\\n"
+        f"━━━━━━━━━━━━━━━━\\n"
+        f"📊 Texniki icmal:\\n"
+        f"• Multi-Timeframe: 1m {'YUXARI' if e9 > e21 else 'AŞAĞI' if e9 < e21 else 'NEYTRAL'} | 5m {trend5} | 15m {trend15}\\n"
+        f"• RSI (14): {strength:.1f} ({rsi_label})\\n"
+        f"• MACD: {macd_label} | Histogram: {macd_hist:.6g}\\n"
+        f"• Bollinger Bands: {bb_label} | Üst: {bands[1]:.6g} | Alt: {bands[2]:.6g}\\n"
+        f"• Stochastic: {stoch:.1f} | ADX: {trend_strength:.1f} | ATR: {volatility:.6g}\\n"
+        f"• {volume_line}\\n"
+        f"• Səsvermə: BUY {buy_votes}/3 | SELL {sell_votes}/3 (2/3 tələb olunur)\\n"
+        f"━━━━━━━━━━━━━━━━\\n"
+        f"📊 Analiz səbəbi: {', '.join(reasons) if reasons else 'Təsdiqlər kifayət deyil; WAIT.'}\\n"
+        f"⚠️ Qeyd: Analiz balı qazanma ehtimalı deyil. Manual qərar və demo sınağı tövsiyə olunur."
     )
     if payout_value is not None:
-        details += f"\nPayout: {payout_value}%"
-    details += "\nMənbə: OTCFeed | Analiz: 1m + 5m | Rejim: manual"
+        details += f"\n💰 Payout: {payout_value}%"
+    details += "\nRejim: manual | Şamlar: tamamlanmış 1m məlumatı"
     return (direction, details), None
 
 
