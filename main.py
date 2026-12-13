@@ -278,6 +278,11 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("signals", signals))
+
+    # Railway PORT üzərindən qorunan veb paneli başladır.
+    from dashboard import start_dashboard
+    start_dashboard()
+
     app.run_polling()
 
 
