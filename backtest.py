@@ -2,7 +2,7 @@
 Each decision uses only candles available at that point; outcome is next candle close.
 This is a research metric, not a payout-adjusted profit simulation.
 """
-from main import ASSETS, aggregate_candles, api_get, ema, find_po_symbol, get_symbols, rsi
+from main import ASSETS, aggregate_candles, api_get, ema, find_po_symbol, get_symbols, rsi, candle_timestamp
 
 
 def _vote(prefix):
@@ -48,7 +48,7 @@ def run_backtest():
             raw = payload.get("candles", []) if isinstance(payload, dict) else []
             candles = [c for c in raw if isinstance(c, dict) and c.get("complete") is True
                        and all(c.get(k) is not None for k in ("time", "open", "high", "low", "close"))]
-            candles.sort(key=lambda c: int(float(c["time"])))
+            candles.sort(key=lambda c: candle_timestamp(c["time"]))
             candles = candles[-220:]
             wins = losses = ties = signals = 0
             # Walk forward: prefix excludes the outcome candle.
