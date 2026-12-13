@@ -12,8 +12,6 @@ BASE_URL = "https://otcfeed.com"
 
 ASSETS = {
     "EURUSD_otc": "EUR/USD OTC",
-    "GBPUSD_otc": "GBP/USD OTC",
-    "USDJPY_otc": "USD/JPY OTC",
 }
 
 
