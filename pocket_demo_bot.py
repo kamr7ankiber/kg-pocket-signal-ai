@@ -22,7 +22,7 @@ def _run():
         with _lock:
             for key, symbol in resolved.items(): _state["assets"][key]["symbol"] = symbol
             _state["connected"] = True
-            _state["message"] = "OTCFeed bağlantısı quruldu. EUR/USD və USD/CAD analiz edilir."
+            _state["message"] = "OTCFeed bağlantısı quruldu. USD/CAD OTC analiz edilir."
         while not _stop.is_set():
             for key, symbol in resolved.items():
                 if _stop.is_set(): break
@@ -37,8 +37,8 @@ def _run():
                         elif result:
                             row["signal"], row["details"] = result[0] or "WAIT", result[1]
                             for line in result[1].splitlines():
-                                if "Cari qiymət:" in line:
-                                    row["price"] = line.split("Cari qiymət:", 1)[1].strip(); break
+                                if "Son bağlanmış qiymət:" in line:
+                                    row["price"] = line.split("Son bağlanmış qiymət:", 1)[1].strip(); break
                         _state["message"] = row["label"] + ": analiz yeniləndi."
                 except Exception as exc:
                     with _lock:
