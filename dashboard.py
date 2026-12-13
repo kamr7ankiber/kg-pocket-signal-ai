@@ -73,6 +73,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             self._send(200, HTML, "text/html; charset=utf-8")
             return
+        if self.path == "/api/pocket-demo/status":
+            self._send(200, json.dumps(get_status(), ensure_ascii=False), "application/json; charset=utf-8")
+            return
+        if self.path == "/api/health":
             self._send(200, json.dumps({"ok": True}), "application/json; charset=utf-8")
             return
         if self.path == "/api/backtest":
