@@ -93,7 +93,10 @@ def get_candles(symbol, tf, seconds, minimum):
         raise RuntimeError(f"{tf} üzrə son fasiləsiz şam sayı azdır: {len(segment)}/{minimum}. Feed tarixçəsi hələ dolmayıb.")
     return segment
 
+LAST_SIGNAL_CANDLE = None
+
 def analyse():
+    global LAST_SIGNAL_CANDLE
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
     sy=api("/v1/symbols");items=sy.get("symbols",[]) if isinstance(sy,dict) else []
     found=[]
@@ -118,6 +121,13 @@ def analyse():
         signal="SELL"
     else: signal="WAIT"
     last=one[-1]["time"]
+    # Eyni baglanmis 1m samdan tekrar BUY/SELL gostermə.
+    # Yeni 1m sam gelənədək evvelki siqnal WAIT-e cevrilir.
+    if signal in ("BUY","SELL"):
+        if LAST_SIGNAL_CANDLE == last:
+            signal="WAIT"
+        else:
+            LAST_SIGNAL_CANDLE = last
     return {"signal":signal,"symbol":"EUR/USD OTC","price":m1["close"],
       "buy_score":m1["buy"],"sell_score":m1["sell"],
       "indicators":{"EMA 9 (1m)":round(m1["ema9"],6),"EMA 21 (1m)":round(m1["ema21"],6),
