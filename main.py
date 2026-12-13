@@ -1,252 +1,99 @@
-import os
-import json
-import logging
-import urllib.parse
-import urllib.request
+import os, json, math, urllib.parse, urllib.request
 from datetime import datetime, timezone
+from flask import Flask, jsonify, send_from_directory
 
-logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+app=Flask(__name__,static_folder="static")
+KEY=os.getenv("OTCFEED_API_KEY","")
+BASE="https://otcfeed.com"
 
-OTCFEED_KEY = os.getenv("OTCFEED_API_KEY")
-BASE_URL = "https://otcfeed.com"
+def api(path,params=None):
+    url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
+    h={"Accept":"application/json","User-Agent":"KG-Pocket-Signal-AI/4.0"}
+    if KEY: h["Authorization"]="Bearer "+KEY
+    req=urllib.request.Request(url,headers=h)
+    with urllib.request.urlopen(req,timeout=12) as r: data=json.loads(r.read().decode())
+    if isinstance(data,dict) and data.get("ok") is False: raise RuntimeError(data.get("error","OTCFeed xətası"))
+    return data
 
-ASSETS = {
-    "USDCAD_otc": "USD/CAD OTC",
-}
+def ts(v):
+    try:return int(float(v))
+    except (TypeError,ValueError):
+        d=datetime.fromisoformat(str(v).replace("Z","+00:00"))
+        if d.tzinfo is None:d=d.replace(tzinfo=timezone.utc)
+        return int(d.timestamp())
 
+def ema(a,n):
+    if len(a)<n:return None
+    k=2/(n+1);v=sum(a[:n])/n
+    for x in a[n:]:v=k*x+(1-k)*v
+    return v
 
-def api_get(path, params=None):
-    query = urllib.parse.urlencode(params or {})
-    url = f"{BASE_URL}{path}" + (f"?{query}" if query else "")
-    headers = {"Accept": "application/json", "User-Agent": "KG-Pocket-Signal-AI/3.0"}
-    if OTCFEED_KEY:
-        headers["Authorization"] = f"Bearer {OTCFEED_KEY}"
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=18) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    if isinstance(payload, dict) and payload.get("ok") is False:
-        raise RuntimeError(payload.get("error", "OTCFeed sorğunu qəbul etmədi"))
-    return payload
+def rsi(a,n=14):
+    if len(a)<=n:return None
+    d=[a[i]-a[i-1] for i in range(1,len(a))]
+    g=sum(max(x,0) for x in d[:n])/n;l=sum(max(-x,0) for x in d[:n])/n
+    for x in d[n:]:g=(g*(n-1)+max(x,0))/n;l=(l*(n-1)+max(-x,0))/n
+    return 100 if l==0 else 100-100/(1+g/l)
 
+def macd(a):
+    if len(a)<40:return None
+    line=[ema(a[:i],12)-ema(a[:i],26) for i in range(26,len(a)+1)]
+    s=ema(line,9)
+    return (line[-1],s) if s is not None else None
 
-def get_symbols():
-    data = api_get("/v1/symbols")
-    return data.get("symbols", []) if isinstance(data, dict) else []
+def adx(c,n=14):
+    if len(c)<2*n+1:return None
+    tr=[];p=[];m=[]
+    for i in range(1,len(c)):
+        x,y=c[i],c[i-1];u=x["high"]-y["high"];d=y["low"]-x["low"]
+        tr.append(max(x["high"]-x["low"],abs(x["high"]-y["close"]),abs(x["low"]-y["close"])))
+        p.append(u if u>d and u>0 else 0);m.append(d if d>u and d>0 else 0)
+    dx=[]
+    for j in range(n,len(tr)+1):
+        t=sum(tr[j-n:j])
+        if t:
+            a=100*sum(p[j-n:j])/t;b=100*sum(m[j-n:j])/t
+            dx.append(100*abs(a-b)/(a+b) if a+b else 0)
+    return sum(dx[-n:])/len(dx[-n:]) if dx else None
 
+def analyse():
+    if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
+    sy=api("/v1/symbols");items=sy.get("symbols",[]) if isinstance(sy,dict) else []
+    found=[]
+    for x in items:
+        if not isinstance(x,dict):continue
+        s=str(x.get("symbol","")).strip();b=str(x.get("broker","")).lower().replace("_","").replace(" ","")
+        if (b in ("pocketoption","pocketoptionotc","po") or s.lower().startswith("po.")) and s.lower().endswith("usdcad_otc"):found.append(s)
+    if len(found)!=1:raise RuntimeError("USD/CAD OTC simvolu kataloqda dəqiq təsdiqlənmədi.")
+    raw=api("/v1/candles",{"symbol":found[0],"tf":"30s","limit":180})
+    cs=[]
+    for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
+        if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
+        c={k:float(x[k]) for k in ("open","high","low","close")};c["time"]=ts(x["time"])
+        if min(c["open"],c["high"],c["low"],c["close"])<=0 or c["high"]<max(c["open"],c["close"]) or c["low"]>min(c["open"],c["close"]):continue
+        cs.append(c)
+    cs.sort(key=lambda x:x["time"])
+    if len(cs)<60:raise RuntimeError(f"30s bağlanmış şamlar kifayət deyil: {len(cs)}/60.")
+    if any(cs[i]["time"]-cs[i-1]["time"]!=30 for i in range(1,len(cs))):raise RuntimeError("30s şam ardıcıllığında boşluq var; siqnal bloklandı.")
+    a=[x["close"] for x in cs];e9,e21,e50=ema(a,9),ema(a,21),ema(a,50);rv=rsi(a);mc=macd(a);ax=adx(cs)
+    hi=max(x["high"] for x in cs[-14:]);lo=min(x["low"] for x in cs[-14:]);st=50 if hi==lo else 100*(a[-1]-lo)/(hi-lo)
+    if any(x is None for x in (e9,e21,e50,rv,mc,ax)):raise RuntimeError("İndikator məlumatı kifayət deyil.")
+    buy=sum([e9>e21,e21>e50,mc[0]>mc[1],50<rv<70,st>50])
+    sell=sum([e9<e21,e21<e50,mc[0]<mc[1],30<rv<50,st<50])
+    signal="BUY" if ax>=18 and buy>=4 and buy>sell else "SELL" if ax>=18 and sell>=4 and sell>buy else "WAIT"
+    last=cs[-1]["time"]
+    return {"signal":signal,"symbol":"USD/CAD OTC","price":a[-1],"buy_score":buy,"sell_score":sell,
+      "indicators":{"EMA 9":round(e9,6),"EMA 21":round(e21,6),"EMA 50":round(e50,6),"RSI 14":round(rv,2),"MACD":"Bullish" if mc[0]>mc[1] else "Bearish","ADX 14":round(ax,2),"Stochastic":round(st,2)},
+      "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
+      "next_entry_utc":datetime.fromtimestamp(last+60,timezone.utc).isoformat(),"expiry_seconds":30,
+      "note":"Vaxt OTCFeed şamlarından hesablanıb. Pocket Option server saatı ilə sinxronluq təsdiqlənməyib."}
 
-def find_po_symbol(symbols, wanted):
-    matches = []
-    for item in symbols:
-        if not isinstance(item, dict):
-            continue
-        symbol = str(item.get("symbol", "")).strip()
-        broker = str(item.get("broker", "")).lower().replace("_", "").replace(" ", "")
-        is_po = broker in ("pocketoption", "pocketoptionotc", "po") or symbol.lower().startswith("po.")
-        if is_po and symbol.lower().endswith(wanted.lower()):
-            matches.append(symbol)
-    if len(matches) == 1:
-        return matches[0]
-    if not matches:
-        raise RuntimeError(f"Pocket Option kataloqunda {wanted} tapılmadı.")
-    raise RuntimeError(f"{wanted} üçün bir neçə Pocket Option simvolu tapıldı.")
-
-
-def candle_timestamp(value):
-    try:
-        return int(float(value))
-    except (TypeError, ValueError, OverflowError):
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return int(parsed.timestamp())
-
-
-def ema(values, period):
-    if len(values) < period:
-        return None
-    alpha = 2.0 / (period + 1)
-    result = sum(values[:period]) / period
-    for value in values[period:]:
-        result = alpha * value + (1 - alpha) * result
-    return result
-
-
-def rsi(values, period=14):
-    if len(values) <= period:
-        return None
-    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
-    gains = [max(v, 0.0) for v in changes]
-    losses = [max(-v, 0.0) for v in changes]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(changes)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-    if avg_loss == 0:
-        return 100.0 if avg_gain else 50.0
-    return 100 - 100 / (1 + avg_gain / avg_loss)
-
-
-def macd(values):
-    if len(values) < 40:
-        return None, None
-    line = []
-    for i in range(26, len(values) + 1):
-        window = values[:i]
-        line.append(ema(window, 12) - ema(window, 26))
-    signal = ema(line, 9)
-    return (line[-1], line[-1] - signal) if signal is not None else (None, None)
-
-
-def true_ranges(candles):
-    result = []
-    for i, c in enumerate(candles):
-        high, low = float(c["high"]), float(c["low"])
-        prev_close = float(candles[i - 1]["close"]) if i else float(c["close"])
-        result.append(max(high - low, abs(high - prev_close), abs(low - prev_close)))
-    return result
-
-
-def atr(candles, period=14):
-    values = true_ranges(candles)
-    if len(values) < period:
-        return None
-    value = sum(values[:period]) / period
-    for item in values[period:]:
-        value = (value * (period - 1) + item) / period
-    return value
-
-
-def adx(candles, period=14):
-    if len(candles) < period * 2 + 1:
-        return None
-    trs, plus_dm, minus_dm = [], [], []
-    for i in range(1, len(candles)):
-        cur, prev = candles[i], candles[i - 1]
-        up = float(cur["high"]) - float(prev["high"])
-        down = float(prev["low"]) - float(cur["low"])
-        plus_dm.append(up if up > down and up > 0 else 0.0)
-        minus_dm.append(down if down > up and down > 0 else 0.0)
-        trs.append(max(
-            float(cur["high"]) - float(cur["low"]),
-            abs(float(cur["high"]) - float(prev["close"])),
-            abs(float(cur["low"]) - float(prev["close"])),
-        ))
-    dx = []
-    for end in range(period, len(trs) + 1):
-        tr_sum = sum(trs[end - period:end])
-        if tr_sum <= 0:
-            dx.append(0.0)
-            continue
-        pdi = 100 * sum(plus_dm[end - period:end]) / tr_sum
-        mdi = 100 * sum(minus_dm[end - period:end]) / tr_sum
-        denom = pdi + mdi
-        dx.append(100 * abs(pdi - mdi) / denom if denom else 0.0)
-    return sum(dx[-period:]) / min(period, len(dx)) if dx else None
-
-
-def bollinger(values, period=20, deviations=2):
-    if len(values) < period:
-        return None
-    window = values[-period:]
-    mean = sum(window) / period
-    variance = sum((x - mean) ** 2 for x in window) / period
-    sd = variance ** 0.5
-    return mean, mean + deviations * sd, mean - deviations * sd
-
-
-def stochastic(candles, period=14):
-    if len(candles) < period:
-        return None
-    window = candles[-period:]
-    high = max(float(c["high"]) for c in window)
-    low = min(float(c["low"]) for c in window)
-    close = float(candles[-1]["close"])
-    return 50.0 if high == low else 100 * (close - low) / (high - low)
-
-
-def aggregate_candles(candles, minutes=5):
-    """Build closed higher-timeframe candles from contiguous closed 1m candles."""
-    buckets = {}
-    span = minutes * 60
-    for c in candles:
-        ts = candle_timestamp(c["time"])
-        key = ts - (ts % span)
-        buckets.setdefault(key, []).append(c)
-    result = []
-    for key in sorted(buckets):
-        group = sorted(buckets[key], key=lambda x: candle_timestamp(x["time"]))
-        if len(group) != minutes:
-            continue
-        times = [candle_timestamp(x["time"]) for x in group]
-        if times[-1] - times[0] != (minutes - 1) * 60:
-            continue
-        result.append({
-            "time": key, "open": float(group[0]["open"]),
-            "high": max(float(x["high"]) for x in group),
-            "low": min(float(x["low"]) for x in group),
-            "close": float(group[-1]["close"]),
-        })
-    return result
-
-
-def analyse(symbol):
-    """EMA(5)/EMA(20) + RSI(14) siqnalı; yalnız tamamlanmış 1m OTC şamları."""
-    data = api_get("/v1/candles", {"symbol": symbol, "tf": "1m", "limit": 120})
-    raw = data.get("candles", []) if isinstance(data, dict) else []
-    closed = [
-        c for c in raw if isinstance(c, dict)
-        and c.get("complete") is True
-        and all(c.get(k) is not None for k in ("time", "open", "high", "low", "close"))
-    ]
-    try:
-        closed.sort(key=lambda c: candle_timestamp(c["time"]))
-    except (ValueError, TypeError, OverflowError) as exc:
-        return None, f"Şam vaxtı formatı xətası: {exc}"
-    if len(closed) < 25:
-        return None, f"İsinmə üçün ən azı 25 tamamlanmış şam lazımdır; mövcud: {len(closed)}."
-    timestamps = [candle_timestamp(c["time"]) for c in closed]
-    if len(timestamps) != len(set(timestamps)):
-        return None, "Təkrarlanan şam vaxtı aşkarlandı; siqnal bloklandı."
-    for candle in closed:
-        o, h, l, cl = (float(candle[k]) for k in ("open", "high", "low", "close"))
-        if min(o, h, l, cl) <= 0 or h < max(o, cl) or l > min(o, cl) or h < l:
-            return None, "Qiymət şamında uyğunsuz OHLC məlumatı var."
-    closes = [float(c["close"]) for c in closed]
-    fast, slow, strength = ema(closes, 5), ema(closes, 20), rsi(closes, 14)
-    if fast is None or slow is None or strength is None:
-        return None, "EMA/RSI hesablanması üçün məlumat kifayət etmir."
-
-    direction = None
-    if fast > slow and strength < 70:
-        direction = "BUY"
-    elif fast < slow and strength > 30:
-        direction = "SELL"
-
-    price = closes[-1]
-    candle_time = datetime.fromtimestamp(timestamps[-1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    direction_label = "YUXARI (CALL)" if direction == "BUY" else "AŞAĞI (PUT)" if direction == "SELL" else "GÖZLƏ (WAIT)"
-    details = (
-        f"🎯 KG POCKET SIGNAL AI — USD/CAD OTC\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"💱 Aktiv: {symbol}\n"
-        f"⏱ Analiz şamı: 1 dəqiqə (M1)\n"
-        f"💵 Son bağlanmış qiymət: {price:.6g}\n"
-        f"📢 Siqnal: {direction_label}\n"
-        f"📈 EMA 5: {fast:.6g} | EMA 20: {slow:.6g}\n"
-        f"📊 RSI (14): {strength:.1f}\n"
-        f"🕒 Son şam: {candle_time}\n"
-        f"📡 Mənbə: OTCFeed — tamamlanmış OTC şamları\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"Rejim: manual | Hesaba qoşulmur | Əməliyyat açmır\n"
-        f"Qeyd: Siqnal texniki göstəricidir, qazanc zəmanəti və uğur faizi deyil."
-    )
-    return (direction, details), None
-
-def main():
-    from dashboard import start_dashboard
-    start_dashboard()
-
-
-if __name__ == "__main__":
-    main()
+@app.get("/")
+def home():return send_from_directory("static","index.html")
+@app.get("/api/signal")
+def signal():
+    try:return jsonify({"ok":True,"data":analyse()})
+    except Exception as e:return jsonify({"ok":False,"error":str(e),"signal":"WAIT"}),503
+@app.get("/health")
+def health():return jsonify({"ok":True,"service":"KG POCKET SIGNAL AI","mode":"read-only"})
+if __name__=="__main__":app.run(host="0.0.0.0",port=int(os.getenv("PORT","8080")))
