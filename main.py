@@ -50,15 +50,17 @@ def ts(v):
 
 def ema(a,n):
     if len(a)<n:return None
-    k=2/(n+1);v=sum(a[:n])/n
-    for x in a[n:]:v=k*x+(1-k)*v
+    k=2/(n+1);v=a[0]
+    for x in a[1:]:v=k*x+(1-k)*v
     return v
 
 def rsi(a,n=14):
     if len(a)<=n:return None
     d=[a[i]-a[i-1] for i in range(1,len(a))]
-    g=sum(max(x,0) for x in d[:n])/n;l=sum(max(-x,0) for x in d[:n])/n
-    for x in d[n:]:g=(g*(n-1)+max(x,0))/n;l=(l*(n-1)+max(-x,0))/n
+    g=max(d[0],0);l=max(-d[0],0)
+    for x in d[1:]:
+        g=(1-1/n)*g+(1/n)*max(x,0)
+        l=(1-1/n)*l+(1/n)*max(-x,0)
     return 100 if l==0 else 100-100/(1+g/l)
 
 def macd(a):
