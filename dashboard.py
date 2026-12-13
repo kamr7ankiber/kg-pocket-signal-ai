@@ -4,17 +4,61 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from main import ASSETS, analyse, find_po_symbol, get_symbols
-from backtest import run_backtest
 from pocket_demo_bot import get_status, start_bot, stop_bot
 
 
-HTML = "<!doctype html>\n<html lang=\"az\">\n<head>\n<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>KG Pocket Signal AI · Hybrid Pro</title>\n<style>\n:root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--line:#23314a;--muted:#91a0b8;--blue:#60a5fa}\n*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#14264a 0,transparent 34%),var(--bg);color:#eef4ff;font:15px system-ui,-apple-system,Segoe UI,sans-serif}\nmain{max-width:980px;margin:auto;padding:24px 16px 48px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:30px}\n.brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:18px}.logo{background:#1d3765;border:1px solid #31558e;border-radius:13px;padding:10px;color:#8fc2ff}\n.pill{border:1px solid #176b4b;background:#0d2c24;color:#6ee7b7;padding:6px 11px;border-radius:99px;font-size:12px}\nh1{font-size:clamp(27px,5vw,40px);margin:0 0 8px}p.sub{color:var(--muted);margin:0 0 24px}\n.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.card{background:linear-gradient(145deg,#141f33,#0f1727);border:1px solid var(--line);border-radius:18px;padding:19px}\n.metric span,.muted{color:var(--muted);font-size:13px}.metric strong{display:block;font-size:30px;margin-top:8px}.green{color:#4ade80}.red{color:#fb7185}\n.section{margin-top:16px}.settings{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.setting{background:#0b1424;border:1px solid var(--line);border-radius:12px;padding:13px}.setting small{display:block;color:var(--muted);margin-bottom:5px}\nbutton{width:100%;margin-top:16px;border:0;border-radius:13px;padding:16px;background:linear-gradient(90deg,#2563eb,#3b82f6);color:white;font-weight:800;font-size:15px;cursor:pointer}\nbutton:disabled{opacity:.55;cursor:wait}.result{white-space:pre-wrap;line-height:1.65;color:#d8e3f5;min-height:60px}\n.status{display:inline-flex;padding:5px 9px;border-radius:99px;background:#263247;color:#dbeafe;font-size:12px;font-weight:700}\n.footer{margin-top:18px;color:var(--muted);font-size:12px;line-height:1.6}\n@media(max-width:620px){main{padding:18px 13px}.settings{grid-template-columns:1fr 1fr}.card{padding:15px}}\n</style></head>\n<body><main>\n<header class=\"top\"><div class=\"brand\"><div class=\"logo\">KG</div><span>POCKET SIGNAL AI</span></div><span class=\"pill\" id=\"online\">PANEL HAZIRDIR</span></header>\n<h1>Trading Dashboard</h1><p class=\"sub\">Hybrid Pro · Çoxzamanlı analiz · OTC · Manual rejim</p>\n<div class=\"grid\">\n <div class=\"card metric\"><span>BUY siqnalları</span><strong class=\"green\" id=\"buy\">—</strong></div>\n <div class=\"card metric\"><span>SELL siqnalları</span><strong class=\"red\" id=\"sell\">—</strong></div>\n</div>\n<div class=\"card section\"><b>Analiz parametrləri</b><div class=\"settings\" style=\"margin-top:13px\">\n <div class=\"setting\"><small>Strategiya</small><b>Hibrid</b></div><div class=\"setting\"><small>İndikatorlar</small><b>EMA · RSI · MACD</b></div><div class=\"setting\"><small>Müddət</small><b>1 dəqiqə</b></div>\n <div class=\"setting\"><small>Bazar</small><b>OTC</b></div><div class=\"setting\"><small>Əməliyyat</small><b>Manual</b></div><div class=\"setting\"><small>Risk filtri</small><b>Aktiv</b></div>\n</div><button id=\"scan\" onclick=\"scan()\">BAZARI ANALİZ ET</button><button id=\"test\" onclick=\"backtest()\" style=\"background:linear-gradient(90deg,#475569,#64748b)\">BACKTEST ET</button></div>\n<div class=\"card section\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:10px\"><b>Son analiz</b><span class=\"status\" id=\"state\">WAIT</span></div><div class=\"result\" id=\"result\" style=\"margin-top:13px\">Analiz başlatmaq üçün düyməyə toxun. Sistem 1m girişini 5m və 15m trend, üç qrup səsverməsi ilə təsdiqləyir.</div></div>\n<div class=\"card section\"><b>Tarixi backtest</b><div class=\"result\" id=\"backtest-result\" style=\"margin-top:10px\">Backtest düyməsinə basaraq son tarixi şamlar üzrə sınaq apar.</div></div>\\n<div class=\"card section\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:10px\"><b>OTC SİQNAL MONİTORU</b><span class=\"status\" id=\"demo-status\">DAYANIB</span></div><p class=\"sub\" style=\"margin:8px 0 0\">EUR/USD OTC və USD/CAD OTC · canlı siqnal · yalnız manual əməliyyat</p><div class=\"settings\" style=\"margin-top:13px\"><div class=\"setting\"><small>EUR/USD OTC qiyməti</small><b id=\"eur-price\">—</b></div><div class=\"setting\"><small>EUR/USD siqnalı</small><b id=\"eur-signal\">WAIT</b></div><div class=\"setting\"><small>EUR/USD RSI</small><b id=\"eur-rsi\">—</b></div><div class=\"setting\"><small>USD/CAD OTC qiyməti</small><b id=\"cad-price\">—</b></div><div class=\"setting\"><small>USD/CAD siqnalı</small><b id=\"cad-signal\">WAIT</b></div><div class=\"setting\"><small>USD/CAD RSI</small><b id=\"cad-rsi\">—</b></div></div><div class=\"result\" id=\"demo-trade\" style=\"margin-top:12px\">Monitoru başlat. Bot OTCFeed məlumatlarından siqnalları hesablayacaq. Əməliyyatı yalnız özün manual edəcəksən.</div><button id=\"demo-toggle\" onclick=\"toggleDemo()\" style=\"background:linear-gradient(90deg,#0f766e,#14b8a6)\">SİQNAL BOTUNU BAŞLAT</button></div><div class=\"footer\">EUR/USD OTC Hybrid Pro analiz paneli manual texniki siqnal verir. OTCFeed API vasitəsilə EUR/USD və USD/CAD OTC məlumatlarını oxuyur; Pocket Option SSID tələb olunmur. Bot heç vaxt əməliyyat açmır; BUY/SELL siqnallarını göstərir, qərarı istifadəçi verir. Siqnallar qazanc zəmanəti deyil.</div>\n</main>\n<script>\nlet demoRunning=false;\nasync function demoAction(action){const res=await fetch('/api/pocket-demo/'+action,{method:'POST'});const d=await res.json();if(!res.ok||!d.ok)throw new Error(d.error||'Sorğu alınmadı');return d;}\nfunction showPair(prefix,row){row=row||{};document.getElementById(prefix+'-price').textContent=row.price==null?'—':Number(row.price).toFixed(5);document.getElementById(prefix+'-signal').textContent=row.signal||'WAIT';document.getElementById(prefix+'-rsi').textContent=row.rsi==null?'—':row.rsi;}\nasync function demoTick(){try{const res=await fetch('/api/pocket-demo/status');if(!res.ok)throw new Error('Server cavabı: '+res.status);const d=await res.json();document.getElementById('demo-status').textContent=d.running?(d.connected?'MƏLUMAT AXINI AKTİVDİR':'BAĞLANTI'):'DAYANIB';showPair('eur',d.assets&&d.assets.EURUSD_otc);showPair('cad',d.assets&&d.assets.USDCAD_otc);document.getElementById('demo-trade').textContent=d.message;demoRunning=!!d.running;document.getElementById('demo-toggle').textContent=demoRunning?'SİQNAL BOTUNU DAYANDIR':'SİQNAL BOTUNU BAŞLAT';}catch(e){document.getElementById('demo-trade').textContent='Status alınmadı: '+e.message;}}\nasync function toggleDemo(){const b=document.getElementById('demo-toggle');b.disabled=true;try{if(demoRunning)await demoAction('stop');else await demoAction('start');await demoTick();}catch(e){document.getElementById('demo-trade').textContent='Xəta: '+e.message;}finally{b.disabled=false;}}\nsetInterval(demoTick,2000);demoTick();\nasync function backtest(){const b=document.getElementById('test'),r=document.getElementById('backtest-result');b.disabled=true;b.textContent='BACKTEST HESABLANIR...';r.textContent='Tarixi şamlar yoxlanılır...';try{const res=await fetch('/api/backtest');if(!res.ok)throw new Error('Server cavabı: '+res.status);const d=await res.json();if(!d.ok)throw new Error(d.error||'Backtest xətası');let lines=['Ümumi siqnallar: '+d.total_signals,'Qalib: '+d.wins+' | Məğlub: '+d.losses,'Nəticə faizi: '+(d.win_rate===null?'hesablamaq üçün siqnal yoxdur':d.win_rate+'%'),'','Aktivlər:'];for(const x of d.rows){lines.push(x.asset+': '+(x.error||('siqnal '+x.signals+' · qalib '+x.wins+' · məğlub '+x.losses+' · '+(x.win_rate===null?'—':x.win_rate+'%'))))}lines.push('',d.method);r.textContent=lines.join('\\n')}catch(e){r.textContent='Backtest alınmadı: '+e.message}finally{b.disabled=false;b.textContent='BACKTEST ET'}}\nasync function scan(){const b=document.getElementById('scan'),r=document.getElementById('result'),s=document.getElementById('state');b.disabled=true;b.textContent='ANALİZ EDİLİR...';s.textContent='SCAN';r.textContent='Bazar məlumatları yoxlanılır...';\ntry{const res=await fetch('/api/signals');if(!res.ok)throw new Error('Server cavabı: '+res.status);const d=await res.json();document.getElementById('buy').textContent=d.buy_count;document.getElementById('sell').textContent=d.sell_count;s.textContent=d.buy_count+d.sell_count?'SIGNAL':'WAIT';r.textContent=d.report;document.getElementById('online').textContent='API CAVAB VERİR'}\ncatch(e){s.textContent='ERROR';r.textContent='Analiz alınmadı: '+e.message}\nfinally{b.disabled=false;b.textContent='YENİDƏN ANALİZ ET'}}\n</script></body></html>"
+HTML = """<!doctype html>
+<html lang="az"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KG Pocket Signal AI · USD/CAD OTC</title>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--line:#263650;--muted:#9aaac2}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#172d52 0,transparent 38%),var(--bg);color:#eef4ff;font:15px system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 15px 44px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px;gap:10px}
+.brand{font-weight:850;letter-spacing:.5px}.logo{display:inline-grid;place-items:center;background:#1d3765;border:1px solid #31558e;border-radius:12px;padding:9px;margin-right:9px;color:#9acaff}
+.pill,.status{border:1px solid #285a4a;background:#102c25;color:#75e5b7;padding:6px 10px;border-radius:99px;font-size:12px}
+h1{font-size:clamp(27px,5vw,39px);margin:0 0 8px}.sub{color:var(--muted);margin:0 0 22px;line-height:1.55}
+.card{background:linear-gradient(145deg,#151f33,#0e1727);border:1px solid var(--line);border-radius:18px;padding:20px;margin-top:15px}
+.topline{display:flex;justify-content:space-between;align-items:center;gap:10px}.price{font-size:32px;font-weight:800;margin:17px 0 5px}
+.signal{font-size:25px;font-weight:850;margin:7px 0 13px}.result{white-space:pre-wrap;line-height:1.65;color:#d6e2f5;overflow-wrap:anywhere}
+button{width:100%;border:0;border-radius:13px;padding:15px;margin-top:13px;background:linear-gradient(90deg,#0f766e,#14b8a6);color:white;font-weight:800;font-size:15px;cursor:pointer}
+button.stop{background:linear-gradient(90deg,#9f1239,#e11d48)}button:disabled{opacity:.55;cursor:wait}
+.meta{color:var(--muted);font-size:12px;margin-top:12px;line-height:1.6}@media(max-width:520px){main{padding:18px 12px 34px}.card{padding:16px}}
+</style></head><body><main>
+<header><div class="brand"><span class="logo">KG</span>POCKET SIGNAL AI</div><span class="pill" id="online">PANEL HAZIRDIR</span></header>
+<h1>USD/CAD OTC siqnalı</h1>
+<p class="sub">Yalnız oxuma və texniki analiz · Manual rejim · Hesaba qoşulmur · Əməliyyat açmır</p>
+<section class="card">
+<div class="topline"><b>USD/CAD OTC</b><span class="status" id="state">DAYANIB</span></div>
+<div class="price" id="price">—</div><div class="signal" id="signal">GÖZLƏ (WAIT)</div>
+<div class="result" id="details">Siqnal monitorunu başladaraq OTCFeed məlumatı əsasında analizi işə sal.</div>
+<button id="toggle" onclick="toggleBot()">SİQNAL BOTUNU BAŞLAT</button>
+<div class="meta" id="updated">Məlumat mənbəyi: OTCFeed · Tamamlanmış 1 dəqiqəlik şamlar · 15 saniyəlik yenilənmə</div>
+</section>
+<section class="card"><b>İş prinsipi</b><p class="sub" style="margin:10px 0 0">Bot yalnız USD/CAD OTC məlumatlarını oxuyur. EMA, RSI, MACD, Bollinger, Stochastic, ADX və çoxzamanlı trend filtrləri ilə BUY / SELL / WAIT nəticəsi verir. Əməliyyatı yalnız özün manual edə bilərsən.</p></section>
+<p class="meta">Analiz balı qazanma ehtimalı deyil və qazanc zəmanəti vermir. OTCFeed məlumatı ilə Pocket Option qiymətləri arasında fərq ola bilər. Əvvəlcə demo sınağı et.</p>
+</main>
+<script>
+let running=false;
+async function action(name){const response=await fetch('/api/bot/'+name,{method:'POST'});const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.error||data.message||'Sorğu alınmadı');return data;}
+function render(data){
+ const row=(data.assets||{}).USDCAD_otc||{};running=!!data.running;
+ document.getElementById('state').textContent=running?(data.connected?'MƏLUMAT AKTİVDİR':'BAĞLANTI'):'DAYANIB';
+ document.getElementById('online').textContent=data.connected?'OTCFEED AKTİVDİR':'PANEL HAZIRDIR';
+ document.getElementById('price').textContent=row.price||'—';
+ const signal=row.signal||'WAIT';const label=signal==='BUY'?'YUXARI (CALL)':signal==='SELL'?'AŞAĞI (PUT)':'GÖZLƏ (WAIT)';
+ const el=document.getElementById('signal');el.textContent=label;el.style.color=signal==='BUY'?'#4ade80':signal==='SELL'?'#fb7185':'#e2e8f0';
+ document.getElementById('details').textContent=row.details||data.message||'Analiz gözlənilir.';
+ document.getElementById('updated').textContent='Mənbə: OTCFeed · Şam: 1 dəqiqə · Monitor sorğusu: 15 saniyə'+(row.updated?' · Son yenilənmə: '+new Date(row.updated).toLocaleTimeString():'');
+ const button=document.getElementById('toggle');button.textContent=running?'SİQNAL BOTUNU DAYANDIR':'SİQNAL BOTUNU BAŞLAT';button.className=running?'stop':'';
+}
+async function tick(){try{const response=await fetch('/api/status');if(!response.ok)throw new Error('Server '+response.status);render(await response.json());}catch(e){document.getElementById('details').textContent='Status alınmadı: '+e.message;}}
+async function toggleBot(){const button=document.getElementById('toggle');button.disabled=true;try{await action(running?'stop':'start');await tick();}catch(e){document.getElementById('details').textContent='Xəta: '+e.message;}finally{button.disabled=false;}}
+setInterval(tick,2500);tick();
+</script></body></html>"""
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        # Sorğu jurnallarında Authorization başlığı yazılmır.
         print("Dashboard:", fmt % args)
 
     def _authorized(self):
@@ -39,87 +83,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body if isinstance(body, bytes) else body.encode("utf-8"))
 
+    def _require_auth(self):
+        if self._authorized():
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="KG Pocket AI"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
 
     def do_POST(self):
-        if not self._authorized():
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="KG Pocket AI"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if not self._require_auth():
             return
-        if self.path == "/api/pocket-demo/start":
+        if self.path == "/api/bot/start":
             payload = start_bot()
-            self._send(200 if payload.get("ok") else 400, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
-            return
-        if self.path == "/api/pocket-demo/stop":
+            self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
+        elif self.path == "/api/bot/stop":
             payload = stop_bot()
             self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
-            return
-        self._send(404, "Not found", "text/plain; charset=utf-8")
+        else:
+            self._send(404, "Not found", "text/plain; charset=utf-8")
 
     def do_GET(self):
-        if not self._authorized():
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="KG Pocket AI"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if not self._require_auth():
             return
-
         if self.path in ("/", "/index.html"):
             self._send(200, HTML, "text/html; charset=utf-8")
-            return
-        if self.path == "/api/pocket-demo/status":
+        elif self.path == "/api/status":
             self._send(200, json.dumps(get_status(), ensure_ascii=False), "application/json; charset=utf-8")
-            return
-        if self.path == "/api/health":
+        elif self.path == "/api/health":
             self._send(200, json.dumps({"ok": True}), "application/json; charset=utf-8")
-            return
-        if self.path == "/api/backtest":
-            try:
-                payload = run_backtest()
-                self._send(200, json.dumps({"ok": True, **payload}, ensure_ascii=False), "application/json; charset=utf-8")
-            except Exception as exc:
-                self._send(502, json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), "application/json; charset=utf-8")
-            return
-        if self.path == "/api/signals":
-            try:
-                symbols = get_symbols()
-                rows = []
-                buy_count = sell_count = 0
-                for wanted, label in ASSETS.items():
-                    try:
-                        symbol = find_po_symbol(symbols, wanted)
-                        result, warning = analyse(symbol)
-                        if warning:
-                            rows.append(f"⚪ {label}: WAIT\n{warning}")
-                        else:
-                            direction, details = result
-                            if direction == "BUY":
-                                buy_count += 1
-                                icon = "🟢"
-                            elif direction == "SELL":
-                                sell_count += 1
-                                icon = "🔴"
-                            else:
-                                icon = "⚪"
-                            rows.append(f"{icon} {label}: {direction or 'WAIT'}\n{details}")
-                    except Exception as exc:
-                        rows.append(f"⚠️ {label}: {type(exc).__name__}: {exc}")
-                report = "\n\n".join(rows)
-                if buy_count + sell_count == 0:
-                    report += "\n\nGüclü filtrdən keçən siqnal yoxdur."
-                report += "\n\nQeyd: Bu texniki analizdir, qazanc zəmanəti deyil."
-                payload = {"ok": True, "buy_count": buy_count, "sell_count": sell_count, "report": report}
-                self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
-            except Exception as exc:
-                self._send(502, json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), "application/json; charset=utf-8")
-            return
-        self._send(404, "Not found", "text/plain; charset=utf-8")
+        else:
+            self._send(404, "Not found", "text/plain; charset=utf-8")
 
 
 def start_dashboard():
-    password = os.getenv("WEB_PASSWORD", "")
-    if not password:
+    if not os.getenv("WEB_PASSWORD", ""):
         print("WEB_PASSWORD təyin edilməyib; təhlükəsizlik üçün veb panel başladılmadı.")
         return
     port = int(os.getenv("PORT", "8080"))
