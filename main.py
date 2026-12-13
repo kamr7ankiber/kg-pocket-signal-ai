@@ -5,12 +5,9 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OTCFEED_KEY = os.getenv("OTCFEED_API_KEY")
 BASE_URL = "https://otcfeed.com"
 
@@ -212,78 +209,10 @@ def analyse(symbol):
     return (direction, details), None
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "🤖 KG POCKET SIGNAL AI — HİBRİD\n\n"
-        "Pulsuz texniki analiz: EMA + RSI + MACD + şam təsdiqi.\n"
-        "Rejim: Manual | Müddət: 1 dəqiqə\n\n"
-        "/signals — aktivlərin analizi\n/status — bot və API yoxlaması"
-    )
-
-
-async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        data = api_get("/v1/health")
-        message = "🟢 OTCFeed API cavab verir."
-        if isinstance(data, dict):
-            message += f"\nAPI məlumatı: {json.dumps(data, ensure_ascii=False)[:500]}"
-    except Exception as exc:
-        message = f"🔴 OTCFeed API-yə qoşulmaq mümkün olmadı: {type(exc).__name__}: {exc}"
-    message += "\nTelegram bot prosesi işləyir. Siqnallar zəmanətli deyil."
-    await update.message.reply_text(message)
-
-
-async def signals(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔎 Pocket Option OTC məlumatlarını yoxlayıram...")
-    try:
-        symbols = get_symbols()
-    except Exception as exc:
-        await update.message.reply_text(f"⚠️ OTCFeed simvollarını almaq mümkün olmadı: {type(exc).__name__}: {exc}")
-        return
-
-    lines = ["📊 KG POCKET SIGNAL AI — HİBRİD", "Pocket Option OTC | 1 dəqiqə | Manual", ""]
-    signal_count = 0
-    for wanted, name in ASSETS.items():
-        try:
-            symbol = find_po_symbol(symbols, wanted)
-            result, warning = analyse(symbol)
-            if warning:
-                lines.extend([f"⚪ {name}: GÖZLƏ", warning, ""])
-                continue
-            direction, details = result
-            if direction == "BUY":
-                lines.extend([f"🟢 {name}: BUY", details, ""])
-                signal_count += 1
-            elif direction == "SELL":
-                lines.extend([f"🔴 {name}: SELL", details, ""])
-                signal_count += 1
-            else:
-                lines.extend([f"⚪ {name}: GÖZLƏ", details, ""])
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")[:160]
-            lines.extend([f"⚠️ {name}: HTTP {exc.code}", body, ""])
-        except Exception as exc:
-            logging.exception("Analysis failed for %s", wanted)
-            lines.extend([f"⚠️ {name}: məlumat alınmadı", f"{type(exc).__name__}: {exc}", ""])
-    if signal_count == 0:
-        lines.append("Hazırda güclü filtrdən keçən siqnal yoxdur.")
-    lines.append("Qeyd: Analiz balı texniki uyğunluq göstəricisidir, qazanc ehtimalı deyil. Əvvəl demo hesabda yoxla.")
-    await update.message.reply_text("\n".join(lines))
-
-
 def main():
-    if not TOKEN:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN Railway Variables-də yoxdur")
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("signals", signals))
-
-    # Railway PORT üzərindən qorunan veb paneli başladır.
+    # Yalnız veb paneli başladılır; Telegram botu işə salınmır.
     from dashboard import start_dashboard
     start_dashboard()
-
-    app.run_polling()
 
 
 if __name__ == "__main__":
