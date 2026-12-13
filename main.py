@@ -277,7 +277,7 @@ def analyse():
             if pending_match:
                 wanted=PENDING_SETUP["direction"]
                 if candle_time<=PENDING_SETUP["candle_time"]:
-                    preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"buy_score":m1["buy"],"sell_score":m1["sell"],
+                    preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                       "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
                       "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
@@ -310,8 +310,7 @@ def analyse():
                     PENDING_SETUP=None
             elif raw_signal in ("BUY","SELL") or prep:
                 wanted=raw_signal if raw_signal in ("BUY","SELL") else prep
-                PENDING_SETUP={"symbol":symbol,"direction":wanted,"candle_time":candle_time,"created_at":now_mono}
-                preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"buy_score":m1["buy"],"sell_score":m1["sell"],
+                preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                   "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                   "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
                   "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
@@ -333,6 +332,7 @@ def analyse():
     if preparations:
         preparations.sort(key=lambda z:max(z["buy_score"],z["sell_score"]),reverse=True)
         chosen=preparations[0]
+        PENDING_SETUP={"symbol":chosen.pop("raw_symbol"),"direction":chosen["signal"].replace("PREPARE ",""),"candle_time":ts(chosen["last_candle_utc"]),"created_at":time.monotonic()}
         chosen["scan"]={"pairs_total":len(pairs),"pairs_checked":len(batch)-len(errors),"signals_found":0,"preparing":len(preparations),"errors":len(errors)}
         chosen["scan"]["pairs_total"]=len(pairs); chosen["scan"]["pairs_in_batch"]=len(batch); chosen["scan"]["rotation"]="Növbəli skan"
         SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
