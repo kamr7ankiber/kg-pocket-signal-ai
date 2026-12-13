@@ -4,6 +4,7 @@ import logging
 import urllib.parse
 import urllib.request
 import urllib.error
+from datetime import datetime, timezone
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -44,18 +45,37 @@ def find_po_symbol(symbols, wanted):
     for item in symbols:
         if not isinstance(item, dict):
             continue
-        symbol = str(item.get("symbol", ""))
+        symbol = str(item.get("symbol", "")).strip()
         broker = str(item.get("broker", "")).lower().replace("_", "").replace(" ", "")
-        if broker == "pocketoption" and (symbol == wanted or symbol.endswith(wanted)):
+        # OTCFeed Pocket Option simvollarını po. prefiksi ilə də göstərə bilər.
+        is_pocket_option = (
+            broker in ("pocketoption", "pocketoptionotc", "po")
+            or symbol.lower().startswith("po.")
+        )
+        if is_pocket_option and symbol.lower().endswith(wanted.lower()):
             matches.append(symbol)
-    exact = [s for s in matches if s == wanted]
-    if len(exact) == 1:
-        return exact[0]
     if len(matches) == 1:
         return matches[0]
     if not matches:
-        raise RuntimeError(f"Pocket Option kataloqunda {wanted} tapılmadı")
-    raise RuntimeError(f"{wanted} üçün uyğun simvol unikal deyil")
+        raise RuntimeError(
+            f"Pocket Option kataloqunda {wanted} tapılmadı. "
+            "Simvol broker prefiksi ilə yoxlanıldı."
+        )
+    raise RuntimeError(f"{wanted} üçün bir neçə Pocket Option simvolu tapıldı")
+
+
+def candle_timestamp(value):
+    """Unix saniyəsini və ISO vaxtını təhlükəsiz şəkildə saniyəyə çevirir."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return int(parsed.timestamp())
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"Şam vaxtı tanınmır: {value!r}")
 
 
 def ema(values, period):
@@ -103,11 +123,14 @@ def analyse(symbol):
         if isinstance(c, dict) and c.get("complete") is True
         and all(c.get(k) is not None for k in ("time", "open", "high", "low", "close"))
     ]
-    closed.sort(key=lambda c: int(c["time"]))
+    try:
+        closed.sort(key=lambda c: candle_timestamp(c["time"]))
+    except ValueError as exc:
+        return None, f"OTCFeed vaxt formatı xətası: {exc}"
     if len(closed) < 40:
         return None, f"Tamamlanmış şam sayı azdır: {len(closed)}"
     recent = closed[-10:]
-    if any(int(recent[i]["time"]) - int(recent[i - 1]["time"]) != 60 for i in range(1, len(recent))):
+    if any(candle_timestamp(recent[i]["time"]) - candle_timestamp(recent[i - 1]["time"]) != 60 for i in range(1, len(recent))):
         return None, "Son şamlarda məlumat boşluğu var; gözləmək lazımdır."
 
     closes = [float(c["close"]) for c in closed]
