@@ -1,17 +1,36 @@
-import os, json, math, urllib.parse, urllib.request
+import os, json, math, time, urllib.parse, urllib.request
+from urllib.error import HTTPError
 from datetime import datetime, timezone
 from flask import Flask, jsonify, send_from_directory
 
 app=Flask(__name__,static_folder="static")
 KEY=os.getenv("OTCFEED_API_KEY","")
 BASE="https://otcfeed.com"
+API_LAST_CALL=0.0
+API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.2"))
+SCAN_CACHE=None
+SCAN_CACHE_AT=0.0
+SCAN_CURSOR=0
+SCAN_CACHE_TTL=50
 
 def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
     h={"Accept":"application/json","User-Agent":"KG-Pocket-Signal-AI/4.0"}
     if KEY: h["Authorization"]="Bearer "+KEY
+    global API_LAST_CALL
+    wait=API_MIN_INTERVAL-(time.monotonic()-API_LAST_CALL)
+    if wait>0: time.sleep(wait)
     req=urllib.request.Request(url,headers=h)
-    with urllib.request.urlopen(req,timeout=12) as r: data=json.loads(r.read().decode())
+    try:
+        with urllib.request.urlopen(req,timeout=12) as r:
+            API_LAST_CALL=time.monotonic()
+            data=json.loads(r.read().decode())
+    except HTTPError as e:
+        API_LAST_CALL=time.monotonic()
+        if e.code==429:
+            retry=e.headers.get("Retry-After","60")
+            raise RuntimeError("OTCFeed sorğu limitini aşdı (429). Təxminən "+str(retry)+" saniyə gözləyin; bot sorğu sayını azaldıb.")
+        raise RuntimeError("OTCFeed HTTP xətası: "+str(e.code))
     if isinstance(data,dict) and data.get("ok") is False: raise RuntimeError(data.get("error","OTCFeed xətası"))
     return data
 
@@ -176,7 +195,11 @@ def historical_test(one, five):
 LAST_SIGNAL_CANDLE = {}
 
 def analyse():
-    global LAST_SIGNAL_CANDLE
+    global LAST_SIGNAL_CANDLE, SCAN_CACHE, SCAN_CACHE_AT, SCAN_CURSOR
+    if SCAN_CACHE is not None and time.monotonic()-SCAN_CACHE_AT<SCAN_CACHE_TTL:
+        cached=dict(SCAN_CACHE)
+        cached["scan"]=dict(cached.get("scan",{}),cached=True,cache_age_seconds=int(time.monotonic()-SCAN_CACHE_AT))
+        return cached
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
     sy=api("/v1/symbols");items=sy.get("symbols",[]) if isinstance(sy,dict) else []
     pairs=[]
@@ -188,9 +211,15 @@ def analyse():
         if is_po and s.lower().endswith("_otc"):pairs.append(s)
     pairs=sorted(set(pairs))
     if not pairs:raise RuntimeError("Pocket Option OTC cütləri kataloqda tapılmadı.")
+    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","4"))))
+    if SCAN_CURSOR>=len(pairs): SCAN_CURSOR=0
+    batch=pairs[SCAN_CURSOR:SCAN_CURSOR+batch_size]
+    if len(batch)<batch_size:
+        batch+=pairs[:batch_size-len(batch)]
+    SCAN_CURSOR=(SCAN_CURSOR+batch_size)%len(pairs)
     candidates=[];preparations=[];errors=[]
     now=int(datetime.now(timezone.utc).timestamp())
-    for symbol in pairs:
+    for symbol in batch:
         try:
             one=get_candles(symbol,"1m",60,60)
             five=get_candles(symbol,"5m",300,60)
@@ -235,17 +264,24 @@ def analyse():
         candidates.sort(key=lambda z:(z["historical_test"]["by_direction"][z["signal"]]["accuracy_pct"],z["buy_score"] if z["signal"]=="BUY" else z["sell_score"]),reverse=True)
         chosen=candidates[0]
         LAST_SIGNAL_CANDLE[chosen["raw_symbol"]]=ts(chosen["last_candle_utc"])
-        chosen["scan"]={"pairs_total":len(pairs),"pairs_checked":len(pairs)-len(errors),"signals_found":len(candidates),"preparing":len(preparations),"errors":len(errors)}
+        chosen["scan"]={"pairs_total":len(pairs),"pairs_in_batch":len(batch),"pairs_checked":len(batch)-len(errors),"signals_found":len(candidates),"preparing":len(preparations),"errors":len(errors)}
+        chosen["scan"]["pairs_total"]=len(pairs); chosen["scan"]["pairs_in_batch"]=len(batch); chosen["scan"]["rotation"]="Növbəli skan"
+        SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
         return chosen
     if preparations:
         preparations.sort(key=lambda z:max(z["buy_score"],z["sell_score"]),reverse=True)
         chosen=preparations[0]
         chosen["scan"]={"pairs_total":len(pairs),"pairs_checked":len(pairs)-len(errors),"signals_found":0,"preparing":len(preparations),"errors":len(errors)}
+        chosen["scan"]["pairs_total"]=len(pairs); chosen["scan"]["pairs_in_batch"]=len(batch); chosen["scan"]["rotation"]="Növbəli skan"
+        SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
         return chosen
-    return {"signal":"WAIT","symbol":"Bütün OTC cütləri","price":None,"buy_score":0,"sell_score":0,
+    result={"signal":"WAIT","symbol":"Bütün OTC cütləri","price":None,"buy_score":0,"sell_score":0,
       "historical_test":None,"scan":{"pairs_total":len(pairs),"pairs_checked":len(pairs)-len(errors),"signals_found":0,"preparing":0,"errors":len(errors)},
       "indicators":{},"last_candle_utc":None,"next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-      "note":"Hazırda yoxlanmış OTC cütlərində uyğun setup yoxdur. Yeni bağlanmış şamları gözlə."}
+      "note":"Hazırda bu skan qrupunda uyğun OTC setup yoxdur. Cütlər növbəli qaydada yoxlanılır; növbəti skanda başqa cütlər yoxlanacaq."}
+    SCAN_CACHE=dict(result); SCAN_CACHE_AT=time.monotonic()
+    result["scan"]["rotation"]="Növbəli skan"
+    return result
 
 @app.get("/")
 def home():return send_from_directory("static","index.html")
