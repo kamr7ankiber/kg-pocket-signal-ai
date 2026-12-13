@@ -95,6 +95,9 @@ def analyse():
     one=get_candles(found[0],"1m",60,60)
     five=get_candles(found[0],"5m",300,60)
     m1=calc_metrics(one);m5=calc_metrics(five)
+    now=int(datetime.now(timezone.utc).timestamp())
+    if now-one[-1]["time"]>150:raise RuntimeError("1m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
+    if now-five[-1]["time"]>600:raise RuntimeError("5m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
     # 15 saniyəlik müddət yalnız əməliyyatın expiry müddətidir; mənbə 15s şam vermir.
     aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
     if m1["adx"]<18 or m5["adx"]<16 or not aligned:
