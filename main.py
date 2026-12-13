@@ -230,7 +230,10 @@ def analyse(symbol):
     if len(five_closes) < 25:
         return None, "5 dəqiqəlik trend təsdiqi üçün yetərli ardıcıl şam yoxdur."
     e5_fast, e5_slow = ema(five_closes, 9), ema(five_closes, 21)
-    if any(v is None for v in (e9, e21, e50, strength, macd_line, macd_hist, bands, stoch, volatility, trend_strength, e5_fast, e5_slow)):
+    fifteen = aggregate_candles(closed, 15)
+    fifteen_closes = [c["close"] for c in fifteen]
+    e15_fast, e15_slow = ema(fifteen_closes, 5), ema(fifteen_closes, 9)
+    if any(v is None for v in (e9, e21, e50, strength, macd_line, macd_hist, bands, stoch, volatility, trend_strength, e5_fast, e5_slow, e15_fast, e15_slow)):
         return None, "İndikatorlar üçün məlumat kifayət etmir."
 
     buy = sell = 0
@@ -277,12 +280,18 @@ def analyse(symbol):
     if (strength >= 75 and buy > sell) or (strength <= 25 and sell > buy):
         return None, f"RSI həddindən artıq zonadadır ({strength:.1f}); gecikmiş giriş bloklandı."
 
-    # Require strong alignment, a meaningful score gap, and non-overbought stochastic.
+    # Three confirmation groups vote independently: trend, momentum, oscillator.
+    buy_votes = sum([e9 > e21 > e50 and e5_fast > e5_slow and e15_fast > e15_slow,
+                     macd_line > 0 and macd_hist > 0 and momentum_up,
+                     52 <= strength <= 68 and 55 < stoch < 85])
+    sell_votes = sum([e9 < e21 < e50 and e5_fast < e5_slow and e15_fast < e15_slow,
+                      macd_line < 0 and macd_hist < 0 and momentum_down,
+                      32 <= strength <= 48 and 15 < stoch < 45])
     direction, reasons = None, []
     score = max(buy, sell)
-    if buy >= 75 and buy - sell >= 25 and stoch < 85:
+    if buy >= 65 and buy - sell >= 20 and buy_votes >= 2 and stoch < 85:
         direction, reasons = "BUY", buy_reasons
-    elif sell >= 75 and sell - buy >= 25 and stoch > 15:
+    elif sell >= 65 and sell - buy >= 20 and sell_votes >= 2 and stoch > 15:
         direction, reasons = "SELL", sell_reasons
 
     payout = data.get("payout", {}) if isinstance(data, dict) else {}
@@ -291,10 +300,11 @@ def analyse(symbol):
         return None, "Aktiv hazırda ticarət üçün bağlı görünür."
 
     details = (
-        f"Analiz balı: {score}/100 (qazanc ehtimalı deyil)\n"
+        f"Analiz balı: {score}/85 (qazanc ehtimalı deyil)\n"
         f"RSI: {strength:.1f} | Stochastic: {stoch:.1f} | ADX: {trend_strength:.1f}\n"
         f"EMA 9/21/50: {'yuxarı' if e9 > e21 > e50 else 'aşağı' if e9 < e21 < e50 else 'qarışıq'}\n"
         f"5m trend: {'BUY' if e5_fast > e5_slow else 'SELL' if e5_fast < e5_slow else 'neytral'}\n"
+        f"AI səsverməsi: BUY {buy_votes}/3 | SELL {sell_votes}/3 (minimum 2/3)\\n"
         f"MACD histogramı: {macd_hist:.6g}\n"
         f"Təsdiqlər: {', '.join(reasons) if reasons else 'güclü təsdiq yoxdur'}"
     )
