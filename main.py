@@ -100,8 +100,8 @@ def analyse():
     for x in items:
         if not isinstance(x,dict):continue
         s=str(x.get("symbol","")).strip();b=str(x.get("broker","")).lower().replace("_","").replace(" ","")
-        if (b in ("pocketoption","pocketoptionotc","po") or s.lower().startswith("po.")) and s.lower().endswith("usdcad_otc"):found.append(s)
-    if len(found)!=1:raise RuntimeError("USD/CAD OTC simvolu kataloqda dəqiq təsdiqlənmədi.")
+        if (b in ("pocketoption","pocketoptionotc","po") or s.lower().startswith("po.")) and s.lower().endswith("eurusd_otc"):found.append(s)
+    if len(found)!=1:raise RuntimeError("EUR/USD OTC simvolu kataloqda dəqiq təsdiqlənmədi.")
     one=get_candles(found[0],"1m",60,60)
     five=get_candles(found[0],"5m",300,60)
     m1=calc_metrics(one);m5=calc_metrics(five)
@@ -118,7 +118,7 @@ def analyse():
         signal="SELL"
     else: signal="WAIT"
     last=one[-1]["time"]
-    return {"signal":signal,"symbol":"USD/CAD OTC","price":m1["close"],
+    return {"signal":signal,"symbol":"EUR/USD OTC","price":m1["close"],
       "buy_score":m1["buy"],"sell_score":m1["sell"],
       "indicators":{"EMA 9 (1m)":round(m1["ema9"],6),"EMA 21 (1m)":round(m1["ema21"],6),
         "EMA 50 (1m)":round(m1["ema50"],6),"RSI 14 (1m)":round(m1["rsi"],2),
