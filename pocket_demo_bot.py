@@ -1,4 +1,4 @@
-"""OTCFeed signal monitor: no Pocket Option SSID, account access, or trade execution."""
+"""USDCAD OTC monitor. OTCFeed oxunur; hesaba qoşulmur və əməliyyat açmır."""
 import threading
 from datetime import datetime, timezone
 from main import ASSETS, analyse, find_po_symbol, get_symbols
