@@ -303,8 +303,8 @@ def analyse(symbol):
         f"Analiz balı: {score}/85 (qazanc ehtimalı deyil)\n"
         f"RSI: {strength:.1f} | Stochastic: {stoch:.1f} | ADX: {trend_strength:.1f}\n"
         f"EMA 9/21/50: {'yuxarı' if e9 > e21 > e50 else 'aşağı' if e9 < e21 < e50 else 'qarışıq'}\n"
-        f"5m trend: {'BUY' if e5_fast > e5_slow else 'SELL' if e5_fast < e5_slow else 'neytral'} | 15m trend: {'BUY' if e15_fast > e15_slow else 'SELL' if e15_fast < e15_slow else 'neytral'}\\n"
-        f"AI səsverməsi: BUY {buy_votes}/3 | SELL {sell_votes}/3 (minimum 2/3)\\n"
+        f"5m trend: {'BUY' if e5_fast > e5_slow else 'SELL' if e5_fast < e5_slow else 'neytral'} | 15m trend: {'BUY' if e15_fast > e15_slow else 'SELL' if e15_fast < e15_slow else 'neytral'}\n"
+        f"AI səsverməsi: BUY {buy_votes}/3 | SELL {sell_votes}/3 (minimum 2/3)\n"
         f"MACD histogramı: {macd_hist:.6g}\n"
         f"Təsdiqlər: {', '.join(reasons) if reasons else 'güclü təsdiq yoxdur'}"
     )
