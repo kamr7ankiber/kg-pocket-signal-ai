@@ -212,7 +212,7 @@ def analyse():
                 LAST_SIGNAL_CANDLE[symbol]=one[-1]["time"]
         except Exception as e:
             errors.append({"symbol":symbol,"error":str(e)})
-            if "429" in str(e) or "limit fasiləsindədir": break
+            if "429" in str(e) or "limit fasiləsindədir" in str(e): break
     if candidates:
         candidates.sort(key=lambda z:(z["historical_test"]["by_direction"]["CALL" if z["signal"]=="BUY" else "PUT"]["accuracy_pct"] or 0,max(z["buy_score"],z["sell_score"])),reverse=True)
         chosen=candidates[0]
