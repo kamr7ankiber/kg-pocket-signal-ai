@@ -56,6 +56,36 @@ def adx(c,n=14):
             dx.append(100*abs(a-b)/(a+b) if a+b else 0)
     return sum(dx[-n:])/len(dx[-n:]) if dx else None
 
+def advanced_metrics(cs, n=20):
+    if len(cs)<n+2: raise RuntimeError("Əlavə indikatorlar üçün şam sayı kifayət deyil.")
+    closes=[x["close"] for x in cs]
+    recent=closes[-n:]
+    mid=sum(recent)/n
+    variance=sum((x-mid)**2 for x in recent)/n
+    sd=math.sqrt(variance)
+    upper=mid+2*sd; lower=mid-2*sd
+    tr=[]
+    for i in range(1,len(cs)):
+        x,y=cs[i],cs[i-1]
+        tr.append(max(x["high"]-x["low"],abs(x["high"]-y["close"]),abs(x["low"]-y["close"])))
+    atr=sum(tr[-14:])/min(14,len(tr))
+    typical=[(x["high"]+x["low"]+x["close"])/3 for x in cs[-20:]]
+    tp=sum(typical)/len(typical)
+    md=sum(abs(x-tp) for x in typical)/len(typical)
+    cci=0 if md==0 else (typical[-1]-tp)/(0.015*md)
+    hh=max(x["high"] for x in cs[-14:]); ll=min(x["low"] for x in cs[-14:])
+    will=-50 if hh==ll else -100*(hh-closes[-1])/(hh-ll)
+    prev,cur=cs[-2],cs[-1]
+    bullish_engulf=(cur["close"]>cur["open"] and prev["close"]<prev["open"] and cur["open"]<=prev["close"] and cur["close"]>=prev["open"])
+    bearish_engulf=(cur["close"]<cur["open"] and prev["close"]>prev["open"] and cur["open"]>=prev["close"] and cur["close"]<=prev["open"])
+    body=abs(cur["close"]-cur["open"]); wick_up=cur["high"]-max(cur["open"],cur["close"]); wick_dn=min(cur["open"],cur["close"])-cur["low"]
+    pin_bull=wick_dn>max(body*2,atr*0.25) and wick_up<body
+    pin_bear=wick_up>max(body*2,atr*0.25) and wick_dn<body
+    pattern="Bullish engulfing" if bullish_engulf else "Bearish engulfing" if bearish_engulf else "Bullish pin bar" if pin_bull else "Bearish pin bar" if pin_bear else "No clear pattern"
+    return {"bb_mid":mid,"bb_upper":upper,"bb_lower":lower,"atr":atr,"cci":cci,"willr":will,"pattern":pattern,
+            "buy_extra":sum([closes[-1]>mid,cci>0,will>-50]),
+            "sell_extra":sum([closes[-1]<mid,cci<0,will<-50])}
+
 def calc_metrics(cs):
     a=[x["close"] for x in cs]
     e9,e21,e50=ema(a,9),ema(a,21),ema(a,50)
@@ -108,16 +138,23 @@ def analyse():
     one=get_candles(found[0],"1m",60,60)
     five=get_candles(found[0],"5m",300,60)
     m1=calc_metrics(one);m5=calc_metrics(five)
+    x1=advanced_metrics(one);x5=advanced_metrics(five)
     now=int(datetime.now(timezone.utc).timestamp())
     if now-one[-1]["time"]>150:raise RuntimeError("1m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
     if now-five[-1]["time"]>600:raise RuntimeError("5m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
     # 15 saniyəlik müddət yalnız əməliyyatın expiry müddətidir; mənbə 15s şam vermir.
     aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
+    # Əlavə indikatorlar hər iki zaman intervalında istiqaməti təsdiqləməlidir.
+    extra_buy=x1["buy_extra"]>=2 and x5["buy_extra"]>=2
+    extra_sell=x1["sell_extra"]>=2 and x5["sell_extra"]>=2
+    # Qiymət Bollinger zolağının kənarına sıxılıbsa, gecikmiş girişdən yayın.
+    stretched_buy=m1["close"]>=x1["bb_upper"]
+    stretched_sell=m1["close"]<=x1["bb_lower"]
     if m1["adx"]<18 or m5["adx"]<16 or not aligned:
         signal="WAIT"
-    elif m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"]:
+    elif m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"] and extra_buy and not stretched_buy:
         signal="BUY"
-    elif m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"]:
+    elif m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"] and extra_sell and not stretched_sell:
         signal="SELL"
     else: signal="WAIT"
     last=one[-1]["time"]
@@ -135,10 +172,15 @@ def analyse():
         "MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
         "ADX 14 (1m)":round(m1["adx"],2),"Stochastic (1m)":round(m1["stoch"],2),
         "RSI 14 (5m)":round(m5["rsi"],2),"ADX 14 (5m)":round(m5["adx"],2),
-        "5m trend":"Bullish" if m5["ema9"]>m5["ema21"] else "Bearish"},
+        "5m trend":"Bullish" if m5["ema9"]>m5["ema21"] else "Bearish",
+        "Bollinger upper (1m)":round(x1["bb_upper"],6),"Bollinger middle (1m)":round(x1["bb_mid"],6),
+        "Bollinger lower (1m)":round(x1["bb_lower"],6),"ATR 14 (1m)":round(x1["atr"],6),
+        "CCI 20 (1m)":round(x1["cci"],2),"Williams %R (1m)":round(x1["willr"],2),
+        "Şam modeli (1m)":x1["pattern"],"Əlavə BUY təsdiqi":str(x1["buy_extra"])+"/3 (1m), "+str(x5["buy_extra"])+"/3 (5m)",
+        "Əlavə SELL təsdiqi":str(x1["sell_extra"])+"/3 (1m), "+str(x5["sell_extra"])+"/3 (5m)"},
       "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":15,
-      "note":"Analiz 1m və 5m bağlanmış Pocket Option OTC şamları ilə aparılır. 15 saniyə əməliyyat müddətidir, 15s şam deyil. Giriş vaxtı Pocket Option serveri ilə sinxronluğu təsdiqlənməyib. Sayt əməliyyat açmır."}
+      "note":"Analiz 1m və 5m bağlanmış şamlarla aparılır: EMA, RSI, MACD, ADX, Stochastic, Bollinger Bands, ATR, CCI, Williams %R və şam modelləri. Əlavə təsdiqlər uyğun gəlməsə WAIT verilir. 15 saniyə əməliyyat müddətidir; gəlirə zəmanət yoxdur. Sayt əməliyyat açmır."}
 
 @app.get("/")
 def home():return send_from_directory("static","index.html")
