@@ -8,11 +8,11 @@ KEY=os.getenv("OTCFEED_API_KEY","")
 BASE="https://otcfeed.com"
 API_LAST_CALL=0.0
 API_COOLDOWN_UNTIL=0.0
-API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.2"))
+API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","2.5"))
 SCAN_CACHE=None
 SCAN_CACHE_AT=0.0
 SCAN_CURSOR=0
-SCAN_CACHE_TTL=50
+SCAN_CACHE_TTL=120
 
 def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
@@ -218,7 +218,7 @@ def analyse():
         if is_po and s.lower().endswith("_otc"):pairs.append(s)
     pairs=sorted(set(pairs))
     if not pairs:raise RuntimeError("Pocket Option OTC cütləri kataloqda tapılmadı.")
-    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","4"))))
+    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","2"))))
     if SCAN_CURSOR>=len(pairs): SCAN_CURSOR=0
     batch=pairs[SCAN_CURSOR:SCAN_CURSOR+batch_size]
     if len(batch)<batch_size:
