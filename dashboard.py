@@ -3,7 +3,6 @@ import hmac
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
 
 from main import ASSETS, analyse, find_po_symbol, get_symbols
 
@@ -95,5 +94,5 @@ def start_dashboard():
         return
     port = int(os.getenv("PORT", "8080"))
     server = ThreadingHTTPServer(("0.0.0.0", port), DashboardHandler)
-    Thread(target=server.serve_forever, daemon=True).start()
     print(f"KG Pocket Signal AI dashboard port {port} üzərində başladıldı.")
+    server.serve_forever()
