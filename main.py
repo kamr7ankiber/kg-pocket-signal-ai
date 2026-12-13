@@ -85,7 +85,7 @@ def analyse():
     return {"signal":signal,"symbol":"USD/CAD OTC","price":a[-1],"buy_score":buy,"sell_score":sell,
       "indicators":{"EMA 9":round(e9,6),"EMA 21":round(e21,6),"EMA 50":round(e50,6),"RSI 14":round(rv,2),"MACD":"Bullish" if mc[0]>mc[1] else "Bearish","ADX 14":round(ax,2),"Stochastic":round(st,2)},
       "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
-      "next_entry_utc":datetime.fromtimestamp(last+60,timezone.utc).isoformat(),"expiry_seconds":30,
+      "next_entry_utc":datetime.fromtimestamp(last+30,timezone.utc).isoformat(),"expiry_seconds":30,
       "note":"Vaxt OTCFeed şamlarından hesablanıb. Pocket Option server saatı ilə sinxronluq təsdiqlənməyib."}
 
 @app.get("/")
