@@ -209,16 +209,35 @@ def analyse():
         return cached
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
     sy=api("/v1/symbols");items=sy.get("symbols",[]) if isinstance(sy,dict) else []
-    pairs=[]
+    # Payout faizi feed-də varsa ona görə sıralayırıq; yoxdursa seçilmiş likvid valyuta OTC siyahısı.
+    preferred=["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD",
+      "EURGBP","EURJPY","GBPJPY","AUDJPY","EURCHF","EURAUD","EURCAD","EURNZD",
+      "GBPAUD","GBPCAD","GBPCHF","GBPNZD","AUDCAD","AUDCHF","AUDNZD","CADJPY",
+      "NZDJPY","NZDCAD"]
+    ranked=[]
     for x in items:
         if not isinstance(x,dict):continue
         s=str(x.get("symbol","")).strip()
         b=str(x.get("broker","")).lower().replace("_","").replace(" ","")
         is_po=(b in ("pocketoption","pocketoptionotc","po") or s.lower().startswith("po."))
-        if is_po and s.lower().endswith("_otc"):pairs.append(s)
-    pairs=sorted(set(pairs))
-    if not pairs:raise RuntimeError("Pocket Option OTC cütləri kataloqda tapılmadı.")
-    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","2"))))
+        if not (is_po and s.lower().endswith("_otc")):continue
+        raw=s.split(".")[-1].upper().replace("_OTC","").replace("-OTC","")
+        if raw not in preferred:continue
+        payout=None
+        for field in ("payout","payout_percent","payoutPercentage","profit","profit_percent","return_percent"):
+            try:
+                value=float(x.get(field))
+                if 0<value<=1000:
+                    payout=value
+                    break
+            except (TypeError,ValueError):
+                pass
+        ranked.append((s,payout,preferred.index(raw)))
+    # Payout məlumatı olan cütlər əvvəl, ən yüksək faiz yuxarıda; qalanlar prioritet siyahısına görə.
+    ranked.sort(key=lambda z:(z[1] is None, -(z[1] or 0), z[2]))
+    pairs=[z[0] for z in ranked[:25]]
+    if not pairs:raise RuntimeError("Seçilmiş 25 valyuta OTC cütü OTCFeed kataloqunda tapılmadı.")
+    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","5"))))
     if SCAN_CURSOR>=len(pairs): SCAN_CURSOR=0
     batch=pairs[SCAN_CURSOR:SCAN_CURSOR+batch_size]
     if len(batch)<batch_size:
