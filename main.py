@@ -12,7 +12,7 @@ API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.8"))
 SCAN_CACHE=None
 SCAN_CACHE_AT=0.0
 SCAN_CURSOR=0
-SCAN_CACHE_TTL=60
+SCAN_CACHE_TTL=20
 
 def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
@@ -166,8 +166,11 @@ def evaluate_setup(m1, m5, x1, x5):
     return "WAIT"
 
 def preparation_direction(m1,m5,x1,x5):
-    buy=(m1["buy"]>=3 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and m1["adx"]>=15 and m5["adx"]>=13 and x1["buy_extra"]>=1)
-    sell=(m1["sell"]>=3 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and m1["adx"]>=15 and m5["adx"]>=13 and x1["sell_extra"]>=1)
+    # Erkən xəbərdarlıq: tam siqnaldan əvvəl istiqamətə yaxınlaşmanı göstərir.
+    buy=(m1["buy"]>=2 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and
+         m1["adx"]>=12 and m5["adx"]>=10 and x1["buy_extra"]>=1)
+    sell=(m1["sell"]>=2 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and
+          m1["adx"]>=12 and m5["adx"]>=10 and x1["sell_extra"]>=1)
     if buy and not sell:return "BUY"
     if sell and not buy:return "SELL"
     return None
@@ -237,7 +240,7 @@ def analyse():
     ranked.sort(key=lambda z:(z[1] is None, -(z[1] or 0), z[2]))
     pairs=[z[0] for z in ranked[:25]]
     if not pairs:raise RuntimeError("Seçilmiş 25 valyuta OTC cütü OTCFeed kataloqunda tapılmadı.")
-    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","5"))))
+    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","3"))))
     if SCAN_CURSOR>=len(pairs): SCAN_CURSOR=0
     batch=pairs[SCAN_CURSOR:SCAN_CURSOR+batch_size]
     if len(batch)<batch_size:
