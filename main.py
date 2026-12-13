@@ -8,11 +8,11 @@ KEY=os.getenv("OTCFEED_API_KEY","")
 BASE="https://otcfeed.com"
 API_LAST_CALL=0.0
 API_COOLDOWN_UNTIL=0.0
-API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","2.5"))
+API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.8"))
 SCAN_CACHE=None
 SCAN_CACHE_AT=0.0
 SCAN_CURSOR=0
-SCAN_CACHE_TTL=120
+SCAN_CACHE_TTL=60
 
 def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
@@ -236,7 +236,7 @@ def analyse():
                 continue
             raw_signal=evaluate_setup(m1,m5,x1,x5)
             prep=preparation_direction(m1,m5,x1,x5)
-            test=historical_test(one,five) if raw_signal in ("BUY","SELL") or prep else None
+            test=historical_test(one,five) if raw_signal in ("BUY","SELL") else None
             raw_label=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC",""); symbol_label=(raw_label[:3]+"/"+raw_label[3:] if len(raw_label)==6 and raw_label.isalpha() else raw_label.replace("_","/"))+" OTC"
             if raw_signal in ("BUY","SELL"):
                 direction=test["by_direction"][raw_signal] if test else {}
