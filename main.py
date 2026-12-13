@@ -82,7 +82,7 @@ def calc_metrics(cs, min_score=4, atr_min_ratio=0.0003):
         cur,prev=cs[i],cs[i-1]
         trs.append(max(cur["high"]-cur["low"],abs(cur["high"]-prev["close"]),abs(cur["low"]-prev["close"])))
     alpha=1/14; atr_now=trs[0]
-    for trv in trs: atr_now=alpha*trv+(1-alpha)*atr_now
+    for trv in trs[1:]: atr_now=alpha*trv+(1-alpha)*atr_now
     # MACD histogram və əvvəlki histogram
     fast=[ema(closes[:i],12) for i in range(1,len(closes)+1)]
     slow=[ema(closes[:i],26) for i in range(1,len(closes)+1)]
