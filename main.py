@@ -125,6 +125,58 @@ def get_candles(symbol, tf, seconds, minimum):
 
 LAST_SIGNAL_CANDLE = None
 
+def evaluate_setup(m1, m5, x1, x5):
+    aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
+    extra_buy=x1["buy_extra"]>=2 and x5["buy_extra"]>=2
+    extra_sell=x1["sell_extra"]>=2 and x5["sell_extra"]>=2
+    stretched_buy=m1["close"]>=x1["bb_upper"]
+    stretched_sell=m1["close"]<=x1["bb_lower"]
+    if m1["adx"]<18 or m5["adx"]<16 or not aligned:
+        return "WAIT"
+    if m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"] and extra_buy and not stretched_buy:
+        return "BUY"
+    if m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"] and extra_sell and not stretched_sell:
+        return "SELL"
+    return "WAIT"
+
+def historical_test(one, five):
+    # Keçmiş siqnallar yalnız həmin anda məlum olan bağlanmış şamlardan hesablanır.
+    # Növbəti 1m şamın bağlanış qiyməti 60 saniyəlik nəticə üçün proxy-dir.
+    wins=losses=ties=0
+    by_direction={"BUY":{"wins":0,"losses":0},"SELL":{"wins":0,"losses":0}}
+    checked=0
+    first=max(50, 0)
+    last=min(len(one)-1, len(one)-1)
+    for i in range(first,last):
+        m1c=one[:i+1]
+        t=one[i]["time"]
+        m5c=[x for x in five if x["time"]<=t]
+        if len(m5c)<50: continue
+        try:
+            m1=calc_metrics(m1c); m5=calc_metrics(m5c)
+            x1=advanced_metrics(m1c); x5=advanced_metrics(m5c)
+            sig=evaluate_setup(m1,m5,x1,x5)
+        except Exception:
+            continue
+        if sig not in ("BUY","SELL"): continue
+        entry=one[i]["close"]; exit_price=one[i+1]["close"]
+        checked+=1
+        if abs(exit_price-entry) < max(entry*0.000001, 1e-10):
+            ties+=1
+        elif (sig=="BUY" and exit_price>entry) or (sig=="SELL" and exit_price<entry):
+            wins+=1; by_direction[sig]["wins"]+=1
+        else:
+            losses+=1; by_direction[sig]["losses"]+=1
+    decided=wins+losses
+    accuracy=round(wins/decided*100,1) if decided else None
+    return {"samples":checked,"wins":wins,"losses":losses,"ties":ties,
+      "accuracy_pct":accuracy,"minimum_samples":30,
+      "status":"READY" if checked>=30 and decided>=25 else "INSUFFICIENT_DATA",
+      "by_direction":{k:{**v,"accuracy_pct":round(v["wins"]/(v["wins"]+v["losses"])*100,1) if v["wins"]+v["losses"] else None} for k,v in by_direction.items()},
+      "method":"Sonrakı bağlanmış 1m şamın bağlanışı ilə müqayisə; payout/spread nəzərə alınmır."}
+
+LAST_SIGNAL_CANDLE = None
+
 def analyse():
     global LAST_SIGNAL_CANDLE
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
@@ -142,31 +194,21 @@ def analyse():
     now=int(datetime.now(timezone.utc).timestamp())
     if now-one[-1]["time"]>150:raise RuntimeError("1m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
     if now-five[-1]["time"]>600:raise RuntimeError("5m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
-    # Əməliyyat müddəti 1 dəqiqədir; analiz 1m və 5m bağlanmış şamlara əsaslanır.
-    aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
-    # Əlavə indikatorlar hər iki zaman intervalında istiqaməti təsdiqləməlidir.
-    extra_buy=x1["buy_extra"]>=2 and x5["buy_extra"]>=2
-    extra_sell=x1["sell_extra"]>=2 and x5["sell_extra"]>=2
-    # Qiymət Bollinger zolağının kənarına sıxılıbsa, gecikmiş girişdən yayın.
-    stretched_buy=m1["close"]>=x1["bb_upper"]
-    stretched_sell=m1["close"]<=x1["bb_lower"]
-    if m1["adx"]<18 or m5["adx"]<16 or not aligned:
-        signal="WAIT"
-    elif m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"] and extra_buy and not stretched_buy:
-        signal="BUY"
-    elif m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"] and extra_sell and not stretched_sell:
-        signal="SELL"
-    else: signal="WAIT"
+    signal=evaluate_setup(m1,m5,x1,x5)
+    test=historical_test(one,five)
+    # Tarixi nümunə azdırsa, nəticə etibarlı filtr kimi istifadə edilmir və yeni giriş bloklanır.
+    if signal in ("BUY","SELL"):
+        direction=test["by_direction"][signal]
+        if test["status"]!="READY" or direction["accuracy_pct"] is None or direction["wins"]+direction["losses"]<15 or direction["accuracy_pct"]<55:
+            signal="WAIT"
     last=one[-1]["time"]
-    # Eyni baglanmis 1m samdan tekrar BUY/SELL gostermə.
-    # Yeni 1m sam gelənədək evvelki siqnal WAIT-e cevrilir.
     if signal in ("BUY","SELL"):
         if LAST_SIGNAL_CANDLE == last:
             signal="WAIT"
         else:
             LAST_SIGNAL_CANDLE = last
     return {"signal":signal,"symbol":"EUR/USD OTC","price":m1["close"],
-      "buy_score":m1["buy"],"sell_score":m1["sell"],
+      "buy_score":m1["buy"],"sell_score":m1["sell"],"historical_test":test,
       "indicators":{"EMA 9 (1m)":round(m1["ema9"],6),"EMA 21 (1m)":round(m1["ema21"],6),
         "EMA 50 (1m)":round(m1["ema50"],6),"RSI 14 (1m)":round(m1["rsi"],2),
         "MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
@@ -180,7 +222,7 @@ def analyse():
         "Əlavə SELL təsdiqi":str(x1["sell_extra"])+"/3 (1m), "+str(x5["sell_extra"])+"/3 (5m)"},
       "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-      "note":"Analiz 1m və 5m bağlanmış şamlarla aparılır: EMA, RSI, MACD, ADX, Stochastic, Bollinger Bands, ATR, CCI, Williams %R və şam modelləri. Əlavə təsdiqlər uyğun gəlməsə WAIT verilir. 60 saniyə (1 dəqiqə) əməliyyat müddətidir; gəlirə zəmanət yoxdur. Sayt əməliyyat açmır."}
+      "note":"1 dəqiqəlik siqnal 1m və 5m bağlanmış şamların indikatorları ilə yoxlanır. Tarixi sınaq sonrakı 1m şamın bağlanışını ölçür; minimum nümunə/istiqamət nəticəsi uyğun deyilsə WAIT. Tarixi nəticə gələcək qazancı zəmanət vermir və OTC qiymət fərqi/payout nəzərə alınmır. Sayt əməliyyat açmır."}
 
 @app.get("/")
 def home():return send_from_directory("static","index.html")
