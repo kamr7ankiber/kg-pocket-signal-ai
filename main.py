@@ -11,7 +11,6 @@ OTCFEED_KEY = os.getenv("OTCFEED_API_KEY")
 BASE_URL = "https://otcfeed.com"
 
 ASSETS = {
-    "EURUSD_otc": "EUR/USD OTC",
     "USDCAD_otc": "USD/CAD OTC",
 }
 
