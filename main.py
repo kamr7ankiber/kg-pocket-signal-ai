@@ -67,66 +67,23 @@ def macd(a):
     s=ema(line,9)
     return (line[-1],s) if s is not None else None
 
-def adx(c,n=14):
-    if len(c)<2*n+1:return None
-    tr=[];p=[];m=[]
-    for i in range(1,len(c)):
-        x,y=c[i],c[i-1];u=x["high"]-y["high"];d=y["low"]-x["low"]
-        tr.append(max(x["high"]-x["low"],abs(x["high"]-y["close"]),abs(x["low"]-y["close"])))
-        p.append(u if u>d and u>0 else 0);m.append(d if d>u and d>0 else 0)
-    dx=[]
-    for j in range(n,len(tr)+1):
-        t=sum(tr[j-n:j])
-        if t:
-            a=100*sum(p[j-n:j])/t;b=100*sum(m[j-n:j])/t
-            dx.append(100*abs(a-b)/(a+b) if a+b else 0)
-    return sum(dx[-n:])/len(dx[-n:]) if dx else None
-
-def advanced_metrics(cs, n=20):
-    if len(cs)<n+2: raise RuntimeError("Əlavə indikatorlar üçün şam sayı kifayət deyil.")
-    closes=[x["close"] for x in cs]
-    recent=closes[-n:]
-    mid=sum(recent)/n
-    variance=sum((x-mid)**2 for x in recent)/n
-    sd=math.sqrt(variance)
-    upper=mid+2*sd; lower=mid-2*sd
-    tr=[]
-    for i in range(1,len(cs)):
-        x,y=cs[i],cs[i-1]
-        tr.append(max(x["high"]-x["low"],abs(x["high"]-y["close"]),abs(x["low"]-y["close"])))
-    atr=sum(tr[-14:])/min(14,len(tr))
-    typical=[(x["high"]+x["low"]+x["close"])/3 for x in cs[-20:]]
-    tp=sum(typical)/len(typical)
-    md=sum(abs(x-tp) for x in typical)/len(typical)
-    cci=0 if md==0 else (typical[-1]-tp)/(0.015*md)
-    hh=max(x["high"] for x in cs[-14:]); ll=min(x["low"] for x in cs[-14:])
-    will=-50 if hh==ll else -100*(hh-closes[-1])/(hh-ll)
-    prev,cur=cs[-2],cs[-1]
-    bullish_engulf=(cur["close"]>cur["open"] and prev["close"]<prev["open"] and cur["open"]<=prev["close"] and cur["close"]>=prev["open"])
-    bearish_engulf=(cur["close"]<cur["open"] and prev["close"]>prev["open"] and cur["open"]>=prev["close"] and cur["close"]<=prev["open"])
-    body=abs(cur["close"]-cur["open"]); wick_up=cur["high"]-max(cur["open"],cur["close"]); wick_dn=min(cur["open"],cur["close"])-cur["low"]
-    pin_bull=wick_dn>max(body*2,atr*0.25) and wick_up<body
-    pin_bear=wick_up>max(body*2,atr*0.25) and wick_dn<body
-    pattern="Bullish engulfing" if bullish_engulf else "Bearish engulfing" if bearish_engulf else "Bullish pin bar" if pin_bull else "Bearish pin bar" if pin_bear else "No clear pattern"
-    return {"bb_mid":mid,"bb_upper":upper,"bb_lower":lower,"atr":atr,"cci":cci,"willr":will,"pattern":pattern,
-            "buy_extra":sum([closes[-1]>mid,cci>0,will>-50]),
-            "sell_extra":sum([closes[-1]<mid,cci<0,will<-50])}
-
 def calc_metrics(cs):
     a=[x["close"] for x in cs]
-    e9,e21,e50=ema(a,9),ema(a,21),ema(a,50)
-    rv=rsi(a);mc=macd(a);ax=adx(cs)
-    hi=max(x["high"] for x in cs[-14:]);lo=min(x["low"] for x in cs[-14:])
-    st=50 if hi==lo else 100*(a[-1]-lo)/(hi-lo)
-    if any(x is None for x in (e9,e21,e50,rv,mc,ax)):
-        raise RuntimeError("İndikator məlumatı kifayət deyil.")
-    buy=sum([e9>e21,e21>e50,mc[0]>mc[1],50<rv<70,st>50])
-    sell=sum([e9<e21,e21<e50,mc[0]<mc[1],30<rv<50,st<50])
-    return {"close":a[-1],"ema9":e9,"ema21":e21,"ema50":e50,"rsi":rv,
-            "macd":mc,"adx":ax,"stoch":st,"buy":buy,"sell":sell}
+    if len(a)<200: raise RuntimeError("EMA 200 üçün ən azı 200 bağlanmış şam tələb olunur.")
+    e50,e200=ema(a,50),ema(a,200)
+    rv=rsi(a,14); mc=macd(a)
+    recent=a[-20:]; mid=sum(recent)/20
+    sd=math.sqrt(sum((x-mid)**2 for x in recent)/20)
+    upper=mid+2*sd; lower=mid-2*sd
+    if any(x is None for x in (e50,e200,rv,mc)):
+        raise RuntimeError("EMA 50/200, RSI və MACD üçün məlumat kifayət deyil.")
+    buy=sum([e50>e200,a[-1]>e50,50<rv<70,mc[0]>mc[1],mid<a[-1]<upper])
+    sell=sum([e50<e200,a[-1]<e50,30<rv<50,mc[0]<mc[1],lower<a[-1]<mid])
+    return {"close":a[-1],"ema50":e50,"ema200":e200,"rsi":rv,"macd":mc,
+            "bb_mid":mid,"bb_upper":upper,"bb_lower":lower,"buy":buy,"sell":sell}
 
 def get_candles(symbol, tf, seconds, minimum):
-    raw=api("/v1/candles",{"symbol":symbol,"tf":tf,"limit":180})
+    raw=api("/v1/candles",{"symbol":symbol,"tf":tf,"limit":250})
     by_time={}
     for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
         if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
@@ -151,26 +108,16 @@ def get_candles(symbol, tf, seconds, minimum):
 
 LAST_SIGNAL_CANDLE = None
 
-def evaluate_setup(m1, m5, x1, x5):
-    aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
-    extra_buy=x1["buy_extra"]>=2 and x5["buy_extra"]>=2
-    extra_sell=x1["sell_extra"]>=2 and x5["sell_extra"]>=2
-    stretched_buy=m1["close"]>=x1["bb_upper"]
-    stretched_sell=m1["close"]<=x1["bb_lower"]
-    if m1["adx"]<18 or m5["adx"]<16 or not aligned:
-        return "WAIT"
-    if m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"] and extra_buy and not stretched_buy:
-        return "BUY"
-    if m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"] and extra_sell and not stretched_sell:
-        return "SELL"
+def evaluate_setup(m1,m5):
+    buy_ok=m1["buy"]>=3 and m5["buy"]>=2
+    sell_ok=m1["sell"]>=3 and m5["sell"]>=2
+    if buy_ok and m1["buy"]>m1["sell"] and m1["close"]<m1["bb_upper"]: return "BUY"
+    if sell_ok and m1["sell"]>m1["buy"] and m1["close"]>m1["bb_lower"]: return "SELL"
     return "WAIT"
 
-def preparation_direction(m1,m5,x1,x5):
-    # Erkən xəbərdarlıq: tam siqnaldan əvvəl istiqamətə yaxınlaşmanı göstərir.
-    buy=(m1["buy"]>=2 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and
-         m1["adx"]>=12 and m5["adx"]>=10 and x1["buy_extra"]>=1)
-    sell=(m1["sell"]>=2 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and
-          m1["adx"]>=12 and m5["adx"]>=10 and x1["sell_extra"]>=1)
+def preparation_direction(m1,m5):
+    buy=m1["buy"]>=2 and m5["buy"]>=2 and m1["buy"]>m1["sell"]
+    sell=m1["sell"]>=2 and m5["sell"]>=2 and m1["sell"]>m1["buy"]
     if buy and not sell:return "BUY"
     if sell and not buy:return "SELL"
     return None
@@ -179,22 +126,19 @@ def historical_test(one, five):
     wins=losses=ties=0
     by_direction={"BUY":{"wins":0,"losses":0},"SELL":{"wins":0,"losses":0}}
     checked=0
-    for i in range(50,len(one)-1):
+    for i in range(200,len(one)-1):
         m1c=one[:i+1]; t=one[i]["time"]
         m5c=[x for x in five if x["time"]<=t]
-        if len(m5c)<50: continue
+        if len(m5c)<200: continue
         try:
-            m1=calc_metrics(m1c); m5=calc_metrics(m5c)
-            x1=advanced_metrics(m1c); x5=advanced_metrics(m5c)
-            sig=evaluate_setup(m1,m5,x1,x5)
+            m1=calc_metrics(m1c); m5=calc_metrics(m5c); sig=evaluate_setup(m1,m5)
         except Exception: continue
         if sig not in ("BUY","SELL"): continue
         entry=one[i]["close"]; exit_price=one[i+1]["close"]; checked+=1
         if abs(exit_price-entry)<max(entry*0.000001,1e-10): ties+=1
         elif (sig=="BUY" and exit_price>entry) or (sig=="SELL" and exit_price<entry):
             wins+=1;by_direction[sig]["wins"]+=1
-        else:
-            losses+=1;by_direction[sig]["losses"]+=1
+        else: losses+=1;by_direction[sig]["losses"]+=1
     decided=wins+losses
     return {"samples":checked,"wins":wins,"losses":losses,"ties":ties,
       "accuracy_pct":round(wins/decided*100,1) if decided else None,
@@ -262,18 +206,17 @@ def analyse():
     now=int(datetime.now(timezone.utc).timestamp())
     for symbol in batch:
         try:
-            one=get_candles(symbol,"1m",60,60)
-            five=get_candles(symbol,"5m",300,60)
+            one=get_candles(symbol,"1m",60,205)
+            five=get_candles(symbol,"5m",300,205)
             m1=calc_metrics(one);m5=calc_metrics(five)
-            x1=advanced_metrics(one);x5=advanced_metrics(five)
             if now-one[-1]["time"]>150 or now-five[-1]["time"]>600:
                 continue
-            raw_signal=evaluate_setup(m1,m5,x1,x5)
-            prep=preparation_direction(m1,m5,x1,x5)
+            raw_signal=evaluate_setup(m1,m5)
+            prep=preparation_direction(m1,m5)
             pending_direction=PENDING_SETUP.get("direction") if PENDING_SETUP and PENDING_SETUP.get("symbol")==symbol else None
             confirm_ready=bool(pending_direction and prep==pending_direction and
-              ((pending_direction=="BUY" and m1["buy"]>=3 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["buy_extra"]>=1 and x5["buy_extra"]>=1) or
-               (pending_direction=="SELL" and m1["sell"]>=3 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["sell_extra"]>=1 and x5["sell_extra"]>=1)))
+              ((pending_direction=="BUY" and m1["buy"]>=3 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and m1["close"]<m1["bb_upper"]) or
+               (pending_direction=="SELL" and m1["sell"]>=3 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and m1["close"]>m1["bb_lower"])))
             test=historical_test(one,five) if confirm_ready else None
             raw_label=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC",""); symbol_label=(raw_label[:3]+"/"+raw_label[3:] if len(raw_label)==6 and raw_label.isalpha() else raw_label.replace("_","/"))+" OTC"
             pending_match=bool(PENDING_SETUP and PENDING_SETUP.get("symbol")==symbol)
@@ -284,7 +227,7 @@ def analyse():
                     preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                       "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-                      "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
+                      "indicators":{"EMA 50 (1m)":round(m1["ema50"],6),"EMA 200 (1m)":round(m1["ema200"],6),"RSI 14 (1m)":round(m1["rsi"],2),"MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish","Bollinger Bands (1m)":f'Alt: {m1["bb_lower"]:.6f} · Orta: {m1["bb_mid"]:.6f} · Üst: {m1["bb_upper"]:.6f}'},
                       "note":"Eyni cüt üzrə yeni bağlanmış şam gözlənilir."})
                 elif confirm_ready:
                     direction=test["by_direction"][wanted] if test else {}
@@ -294,26 +237,23 @@ def analyse():
                           "buy_score":m1["buy"],"sell_score":m1["sell"],"historical_test":test,
                           "last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                           "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-                          "indicators":{"RSI 14 (1m)":round(m1["rsi"],2),"ADX 14 (1m)":round(m1["adx"],2),
-                            "ADX 14 (5m)":round(m5["adx"],2),"EMA trend (1m)":"Bullish" if m1["ema9"]>m1["ema21"] else "Bearish",
-                            "EMA trend (5m)":"Bullish" if m5["ema9"]>m5["ema21"] else "Bearish",
-                            "MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
-                            "CCI 20 (1m)":round(x1["cci"],2),"Williams %R (1m)":round(x1["willr"],2),
-                            "Şam modeli (1m)":x1["pattern"]},
+                          "indicators":{"EMA 50 (1m)":round(m1["ema50"],6),"EMA 200 (1m)":round(m1["ema200"],6),
+                            "RSI 14 (1m)":round(m1["rsi"],2),"MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
+                            "Bollinger Bands (1m)":f'Alt: {m1["bb_lower"]:.6f} · Orta: {m1["bb_mid"]:.6f} · Üst: {m1["bb_upper"]:.6f}'},
                           "note":"Eyni OTC cütündə növbəti bağlanmış şam orta səviyyəli texniki və tarixi filtrləri keçdi. Nəticəyə zəmanət yoxdur."})
                     else:
                         PENDING_SETUP={"symbol":symbol,"direction":wanted,"candle_time":candle_time,"created_at":now_mono}
                         preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                           "historical_test":test,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                           "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-                          "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
+                          "indicators":{"EMA 50 (1m)":round(m1["ema50"],6),"EMA 200 (1m)":round(m1["ema200"],6),"RSI 14 (1m)":round(m1["rsi"],2),"MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish","Bollinger Bands (1m)":f'Alt: {m1["bb_lower"]:.6f} · Orta: {m1["bb_mid"]:.6f} · Üst: {m1["bb_upper"]:.6f}'},
                           "note":"Texniki istiqamət davam edir, tarixi keyfiyyət filtri hələ kifayət etmir; təsdiq gözlənilir."})
                 elif prep==wanted:
                     PENDING_SETUP={"symbol":symbol,"direction":wanted,"candle_time":candle_time,"created_at":now_mono}
                     preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                       "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-                      "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
+                      "indicators":{"EMA 50 (1m)":round(m1["ema50"],6),"EMA 200 (1m)":round(m1["ema200"],6),"RSI 14 (1m)":round(m1["rsi"],2),"MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish","Bollinger Bands (1m)":f'Alt: {m1["bb_lower"]:.6f} · Orta: {m1["bb_mid"]:.6f} · Üst: {m1["bb_upper"]:.6f}'},
                       "note":"İlkin istiqamət qalır, lakin təsdiq şərtləri hələ tamamlanmayıb."})
                 else:
                     PENDING_SETUP=None
@@ -322,7 +262,7 @@ def analyse():
                 preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                   "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                   "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
-                  "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
+                  "indicators":{"EMA 50 (1m)":round(m1["ema50"],6),"EMA 200 (1m)":round(m1["ema200"],6),"RSI 14 (1m)":round(m1["rsi"],2),"MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish","Bollinger Bands (1m)":f'Alt: {m1["bb_lower"]:.6f} · Orta: {m1["bb_mid"]:.6f} · Üst: {m1["bb_upper"]:.6f}'},
                   "note":"İlkin uyğunluq aşkarlandı. BUY/SELL yalnız eyni cütdə növbəti bağlanmış 1m şam təsdiqləsə veriləcək."})
         except Exception as e:
             errors.append({"symbol":symbol,"error":str(e)})
