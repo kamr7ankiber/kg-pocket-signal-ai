@@ -71,17 +71,27 @@ def calc_metrics(cs):
 
 def get_candles(symbol, tf, seconds, minimum):
     raw=api("/v1/candles",{"symbol":symbol,"tf":tf,"limit":180})
-    cs=[]
+    by_time={}
     for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
         if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
-        c={k:float(x[k]) for k in ("open","high","low","close")};c["time"]=ts(x["time"])
+        try:
+            c={k:float(x[k]) for k in ("open","high","low","close")}
+            c["time"]=ts(x["time"])
+        except (TypeError,ValueError,OverflowError):
+            continue
         if min(c["open"],c["high"],c["low"],c["close"])<=0 or c["high"]<max(c["open"],c["close"]) or c["low"]>min(c["open"],c["close"]):continue
-        cs.append(c)
-    cs.sort(key=lambda x:x["time"])
-    if len(cs)<minimum:raise RuntimeError(f"{tf} bağlanmış şamlar kifayət deyil: {len(cs)}/{minimum}.")
-    if any(cs[i]["time"]-cs[i-1]["time"]!=seconds for i in range(1,len(cs))):
-        raise RuntimeError(f"{tf} şam ardıcıllığında boşluq var; siqnal bloklandı.")
-    return cs
+        by_time[c["time"]]=c
+    ordered=[by_time[k] for k in sorted(by_time)]
+    if not ordered:raise RuntimeError(f"{tf} üçün etibarlı bağlanmış şam tapılmadı.")
+    # Köhnə tarixçədəki boşluq siqnalı dayandırmasın: yalnız ən son fasiləsiz ardıcıllıq götürülür.
+    segment=[ordered[-1]]
+    for candle in reversed(ordered[:-1]):
+        if segment[0]["time"]-candle["time"]!=seconds:
+            break
+        segment.insert(0,candle)
+    if len(segment)<minimum:
+        raise RuntimeError(f"{tf} üzrə son fasiləsiz şam sayı azdır: {len(segment)}/{minimum}. Feed tarixçəsi hələ dolmayıb.")
+    return segment
 
 def analyse():
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
