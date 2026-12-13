@@ -274,7 +274,7 @@ def analyse():
             confirm_ready=bool(pending_direction and prep==pending_direction and
               ((pending_direction=="BUY" and m1["buy"]>=3 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["buy_extra"]>=1 and x5["buy_extra"]>=1) or
                (pending_direction=="SELL" and m1["sell"]>=3 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["sell_extra"]>=1 and x5["sell_extra"]>=1)))
-            test=historical_test(one,five) if raw_signal in ("BUY","SELL") or confirm_ready else None
+            test=historical_test(one,five) if confirm_ready else None
             raw_label=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC",""); symbol_label=(raw_label[:3]+"/"+raw_label[3:] if len(raw_label)==6 and raw_label.isalpha() else raw_label.replace("_","/"))+" OTC"
             pending_match=bool(PENDING_SETUP and PENDING_SETUP.get("symbol")==symbol)
             candle_time=one[-1]["time"]
