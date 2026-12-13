@@ -62,7 +62,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         symbol = find_po_symbol(symbols, wanted)
                         result, warning = analyse(symbol)
                         if warning:
-                            rows.append(f"⚪ {label}: WAIT\\n{warning}")
+                            rows.append(f"⚪ {label}: WAIT\n{warning}")
                         else:
                             direction, details = result
                             if direction == "BUY":
@@ -73,13 +73,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 icon = "🔴"
                             else:
                                 icon = "⚪"
-                            rows.append(f"{icon} {label}: {direction or 'WAIT'}\\n{details}")
+                            rows.append(f"{icon} {label}: {direction or 'WAIT'}\n{details}")
                     except Exception as exc:
                         rows.append(f"⚠️ {label}: {type(exc).__name__}: {exc}")
-                report = "\\n\\n".join(rows)
+                report = "\n\n".join(rows)
                 if buy_count + sell_count == 0:
-                    report += "\\n\\nGüclü filtrdən keçən siqnal yoxdur."
-                report += "\\n\\nQeyd: Bu texniki analizdir, qazanc zəmanəti deyil."
+                    report += "\n\nGüclü filtrdən keçən siqnal yoxdur."
+                report += "\n\nQeyd: Bu texniki analizdir, qazanc zəmanəti deyil."
                 payload = {"ok": True, "buy_count": buy_count, "sell_count": sell_count, "report": report}
                 self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
             except Exception as exc:
