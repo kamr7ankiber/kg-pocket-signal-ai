@@ -56,6 +56,33 @@ def adx(c,n=14):
             dx.append(100*abs(a-b)/(a+b) if a+b else 0)
     return sum(dx[-n:])/len(dx[-n:]) if dx else None
 
+def calc_metrics(cs):
+    a=[x["close"] for x in cs]
+    e9,e21,e50=ema(a,9),ema(a,21),ema(a,50)
+    rv=rsi(a);mc=macd(a);ax=adx(cs)
+    hi=max(x["high"] for x in cs[-14:]);lo=min(x["low"] for x in cs[-14:])
+    st=50 if hi==lo else 100*(a[-1]-lo)/(hi-lo)
+    if any(x is None for x in (e9,e21,e50,rv,mc,ax)):
+        raise RuntimeError("İndikator məlumatı kifayət deyil.")
+    buy=sum([e9>e21,e21>e50,mc[0]>mc[1],50<rv<70,st>50])
+    sell=sum([e9<e21,e21<e50,mc[0]<mc[1],30<rv<50,st<50])
+    return {"close":a[-1],"ema9":e9,"ema21":e21,"ema50":e50,"rsi":rv,
+            "macd":mc,"adx":ax,"stoch":st,"buy":buy,"sell":sell}
+
+def get_candles(symbol, tf, seconds, minimum):
+    raw=api("/v1/candles",{"symbol":symbol,"tf":tf,"limit":180})
+    cs=[]
+    for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
+        if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
+        c={k:float(x[k]) for k in ("open","high","low","close")};c["time"]=ts(x["time"])
+        if min(c["open"],c["high"],c["low"],c["close"])<=0 or c["high"]<max(c["open"],c["close"]) or c["low"]>min(c["open"],c["close"]):continue
+        cs.append(c)
+    cs.sort(key=lambda x:x["time"])
+    if len(cs)<minimum:raise RuntimeError(f"{tf} bağlanmış şamlar kifayət deyil: {len(cs)}/{minimum}.")
+    if any(cs[i]["time"]-cs[i-1]["time"]!=seconds for i in range(1,len(cs))):
+        raise RuntimeError(f"{tf} şam ardıcıllığında boşluq var; siqnal bloklandı.")
+    return cs
+
 def analyse():
     if not KEY:raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
     sy=api("/v1/symbols");items=sy.get("symbols",[]) if isinstance(sy,dict) else []
@@ -65,28 +92,30 @@ def analyse():
         s=str(x.get("symbol","")).strip();b=str(x.get("broker","")).lower().replace("_","").replace(" ","")
         if (b in ("pocketoption","pocketoptionotc","po") or s.lower().startswith("po.")) and s.lower().endswith("usdcad_otc"):found.append(s)
     if len(found)!=1:raise RuntimeError("USD/CAD OTC simvolu kataloqda dəqiq təsdiqlənmədi.")
-    raw=api("/v1/candles",{"symbol":found[0],"tf":"30s","limit":180})
-    cs=[]
-    for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
-        if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
-        c={k:float(x[k]) for k in ("open","high","low","close")};c["time"]=ts(x["time"])
-        if min(c["open"],c["high"],c["low"],c["close"])<=0 or c["high"]<max(c["open"],c["close"]) or c["low"]>min(c["open"],c["close"]):continue
-        cs.append(c)
-    cs.sort(key=lambda x:x["time"])
-    if len(cs)<60:raise RuntimeError(f"30s bağlanmış şamlar kifayət deyil: {len(cs)}/60.")
-    if any(cs[i]["time"]-cs[i-1]["time"]!=30 for i in range(1,len(cs))):raise RuntimeError("30s şam ardıcıllığında boşluq var; siqnal bloklandı.")
-    a=[x["close"] for x in cs];e9,e21,e50=ema(a,9),ema(a,21),ema(a,50);rv=rsi(a);mc=macd(a);ax=adx(cs)
-    hi=max(x["high"] for x in cs[-14:]);lo=min(x["low"] for x in cs[-14:]);st=50 if hi==lo else 100*(a[-1]-lo)/(hi-lo)
-    if any(x is None for x in (e9,e21,e50,rv,mc,ax)):raise RuntimeError("İndikator məlumatı kifayət deyil.")
-    buy=sum([e9>e21,e21>e50,mc[0]>mc[1],50<rv<70,st>50])
-    sell=sum([e9<e21,e21<e50,mc[0]<mc[1],30<rv<50,st<50])
-    signal="BUY" if ax>=18 and buy>=4 and buy>sell else "SELL" if ax>=18 and sell>=4 and sell>buy else "WAIT"
-    last=cs[-1]["time"]
-    return {"signal":signal,"symbol":"USD/CAD OTC","price":a[-1],"buy_score":buy,"sell_score":sell,
-      "indicators":{"EMA 9":round(e9,6),"EMA 21":round(e21,6),"EMA 50":round(e50,6),"RSI 14":round(rv,2),"MACD":"Bullish" if mc[0]>mc[1] else "Bearish","ADX 14":round(ax,2),"Stochastic":round(st,2)},
+    one=get_candles(found[0],"1m",60,60)
+    five=get_candles(found[0],"5m",300,60)
+    m1=calc_metrics(one);m5=calc_metrics(five)
+    # 15 saniyəlik müddət yalnız əməliyyatın expiry müddətidir; mənbə 15s şam vermir.
+    aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
+    if m1["adx"]<18 or m5["adx"]<16 or not aligned:
+        signal="WAIT"
+    elif m1["buy"]>=4 and m5["buy"]>=3 and m1["buy"]>m1["sell"]:
+        signal="BUY"
+    elif m1["sell"]>=4 and m5["sell"]>=3 and m1["sell"]>m1["buy"]:
+        signal="SELL"
+    else: signal="WAIT"
+    last=one[-1]["time"]
+    return {"signal":signal,"symbol":"USD/CAD OTC","price":m1["close"],
+      "buy_score":m1["buy"],"sell_score":m1["sell"],
+      "indicators":{"EMA 9 (1m)":round(m1["ema9"],6),"EMA 21 (1m)":round(m1["ema21"],6),
+        "EMA 50 (1m)":round(m1["ema50"],6),"RSI 14 (1m)":round(m1["rsi"],2),
+        "MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
+        "ADX 14 (1m)":round(m1["adx"],2),"Stochastic (1m)":round(m1["stoch"],2),
+        "RSI 14 (5m)":round(m5["rsi"],2),"ADX 14 (5m)":round(m5["adx"],2),
+        "5m trend":"Bullish" if m5["ema9"]>m5["ema21"] else "Bearish"},
       "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
-      "next_entry_utc":datetime.fromtimestamp(last+30,timezone.utc).isoformat(),"expiry_seconds":30,
-      "note":"Vaxt OTCFeed şamlarından hesablanıb. Pocket Option server saatı ilə sinxronluq təsdiqlənməyib."}
+      "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":15,
+      "note":"Analiz 1m və 5m bağlanmış Pocket Option OTC şamları ilə aparılır. 15 saniyə əməliyyat müddətidir, 15s şam deyil. Giriş vaxtı Pocket Option serveri ilə sinxronluğu təsdiqlənməyib. Sayt əməliyyat açmır."}
 
 @app.get("/")
 def home():return send_from_directory("static","index.html")
