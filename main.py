@@ -3,7 +3,6 @@ import json
 import logging
 import urllib.parse
 import urllib.request
-import urllib.error
 from datetime import datetime, timezone
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -21,11 +20,11 @@ ASSETS = {
 def api_get(path, params=None):
     query = urllib.parse.urlencode(params or {})
     url = f"{BASE_URL}{path}" + (f"?{query}" if query else "")
-    headers = {"Accept": "application/json", "User-Agent": "KG-Pocket-Signal-AI/2.0"}
+    headers = {"Accept": "application/json", "User-Agent": "KG-Pocket-Signal-AI/3.0"}
     if OTCFEED_KEY:
         headers["Authorization"] = f"Bearer {OTCFEED_KEY}"
     request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=15) as response:
+    with urllib.request.urlopen(request, timeout=18) as response:
         payload = json.loads(response.read().decode("utf-8"))
     if isinstance(payload, dict) and payload.get("ok") is False:
         raise RuntimeError(payload.get("error", "OTCFeed sorğunu qəbul etmədi"))
@@ -44,41 +43,30 @@ def find_po_symbol(symbols, wanted):
             continue
         symbol = str(item.get("symbol", "")).strip()
         broker = str(item.get("broker", "")).lower().replace("_", "").replace(" ", "")
-        # OTCFeed Pocket Option simvollarını po. prefiksi ilə də göstərə bilər.
-        is_pocket_option = (
-            broker in ("pocketoption", "pocketoptionotc", "po")
-            or symbol.lower().startswith("po.")
-        )
-        if is_pocket_option and symbol.lower().endswith(wanted.lower()):
+        is_po = broker in ("pocketoption", "pocketoptionotc", "po") or symbol.lower().startswith("po.")
+        if is_po and symbol.lower().endswith(wanted.lower()):
             matches.append(symbol)
     if len(matches) == 1:
         return matches[0]
     if not matches:
-        raise RuntimeError(
-            f"Pocket Option kataloqunda {wanted} tapılmadı. "
-            "Simvol broker prefiksi ilə yoxlanıldı."
-        )
-    raise RuntimeError(f"{wanted} üçün bir neçə Pocket Option simvolu tapıldı")
+        raise RuntimeError(f"Pocket Option kataloqunda {wanted} tapılmadı.")
+    raise RuntimeError(f"{wanted} üçün bir neçə Pocket Option simvolu tapıldı.")
 
 
 def candle_timestamp(value):
-    """Unix saniyəsini və ISO vaxtını təhlükəsiz şəkildə saniyəyə çevirir."""
     try:
         return int(float(value))
     except (TypeError, ValueError, OverflowError):
-        try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            return int(parsed.timestamp())
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError(f"Şam vaxtı tanınmır: {value!r}")
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
 
 
 def ema(values, period):
     if len(values) < period:
         return None
-    alpha = 2 / (period + 1)
+    alpha = 2.0 / (period + 1)
     result = sum(values[:period]) / period
     for value in values[period:]:
         result = alpha * value + (1 - alpha) * result
@@ -89,128 +77,234 @@ def rsi(values, period=14):
     if len(values) <= period:
         return None
     changes = [values[i] - values[i - 1] for i in range(1, len(values))]
-    recent = changes[-period:]
-    gain = sum(max(x, 0) for x in recent) / period
-    loss = sum(max(-x, 0) for x in recent) / period
-    if loss == 0:
-        return 100.0
-    if gain == 0:
-        return 0.0
-    return 100 - (100 / (1 + gain / loss))
+    gains = [max(v, 0.0) for v in changes]
+    losses = [max(-v, 0.0) for v in changes]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(changes)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain else 50.0
+    return 100 - 100 / (1 + avg_gain / avg_loss)
 
 
 def macd(values):
-    if len(values) < 35:
+    if len(values) < 40:
         return None, None
-    macd_values = []
+    line = []
     for i in range(26, len(values) + 1):
         window = values[:i]
-        macd_values.append(ema(window, 12) - ema(window, 26))
-    signal = ema(macd_values, 9)
-    if signal is None:
-        return None, None
-    return macd_values[-1], macd_values[-1] - signal
+        line.append(ema(window, 12) - ema(window, 26))
+    signal = ema(line, 9)
+    return (line[-1], line[-1] - signal) if signal is not None else (None, None)
+
+
+def true_ranges(candles):
+    result = []
+    for i, c in enumerate(candles):
+        high, low = float(c["high"]), float(c["low"])
+        prev_close = float(candles[i - 1]["close"]) if i else float(c["close"])
+        result.append(max(high - low, abs(high - prev_close), abs(low - prev_close)))
+    return result
+
+
+def atr(candles, period=14):
+    values = true_ranges(candles)
+    if len(values) < period:
+        return None
+    value = sum(values[:period]) / period
+    for item in values[period:]:
+        value = (value * (period - 1) + item) / period
+    return value
+
+
+def adx(candles, period=14):
+    if len(candles) < period * 2 + 1:
+        return None
+    trs, plus_dm, minus_dm = [], [], []
+    for i in range(1, len(candles)):
+        cur, prev = candles[i], candles[i - 1]
+        up = float(cur["high"]) - float(prev["high"])
+        down = float(prev["low"]) - float(cur["low"])
+        plus_dm.append(up if up > down and up > 0 else 0.0)
+        minus_dm.append(down if down > up and down > 0 else 0.0)
+        trs.append(max(
+            float(cur["high"]) - float(cur["low"]),
+            abs(float(cur["high"]) - float(prev["close"])),
+            abs(float(cur["low"]) - float(prev["close"])),
+        ))
+    dx = []
+    for end in range(period, len(trs) + 1):
+        tr_sum = sum(trs[end - period:end])
+        if tr_sum <= 0:
+            dx.append(0.0)
+            continue
+        pdi = 100 * sum(plus_dm[end - period:end]) / tr_sum
+        mdi = 100 * sum(minus_dm[end - period:end]) / tr_sum
+        denom = pdi + mdi
+        dx.append(100 * abs(pdi - mdi) / denom if denom else 0.0)
+    return sum(dx[-period:]) / min(period, len(dx)) if dx else None
+
+
+def bollinger(values, period=20, deviations=2):
+    if len(values) < period:
+        return None
+    window = values[-period:]
+    mean = sum(window) / period
+    variance = sum((x - mean) ** 2 for x in window) / period
+    sd = variance ** 0.5
+    return mean, mean + deviations * sd, mean - deviations * sd
+
+
+def stochastic(candles, period=14):
+    if len(candles) < period:
+        return None
+    window = candles[-period:]
+    high = max(float(c["high"]) for c in window)
+    low = min(float(c["low"]) for c in window)
+    close = float(candles[-1]["close"])
+    return 50.0 if high == low else 100 * (close - low) / (high - low)
+
+
+def aggregate_candles(candles, minutes=5):
+    """Build closed higher-timeframe candles from contiguous closed 1m candles."""
+    buckets = {}
+    span = minutes * 60
+    for c in candles:
+        ts = candle_timestamp(c["time"])
+        key = ts - (ts % span)
+        buckets.setdefault(key, []).append(c)
+    result = []
+    for key in sorted(buckets):
+        group = sorted(buckets[key], key=lambda x: candle_timestamp(x["time"]))
+        if len(group) != minutes:
+            continue
+        times = [candle_timestamp(x["time"]) for x in group]
+        if times[-1] - times[0] != (minutes - 1) * 60:
+            continue
+        result.append({
+            "time": key, "open": float(group[0]["open"]),
+            "high": max(float(x["high"]) for x in group),
+            "low": min(float(x["low"]) for x in group),
+            "close": float(group[-1]["close"]),
+        })
+    return result
 
 
 def analyse(symbol):
-    data = api_get("/v1/candles", {"symbol": symbol, "tf": "1m", "limit": 100})
-    candles = data.get("candles", []) if isinstance(data, dict) else []
+    data = api_get("/v1/candles", {"symbol": symbol, "tf": "1m", "limit": 240})
+    raw = data.get("candles", []) if isinstance(data, dict) else []
     closed = [
-        c for c in candles
-        if isinstance(c, dict) and c.get("complete") is True
+        c for c in raw if isinstance(c, dict)
+        and c.get("complete") is True
         and all(c.get(k) is not None for k in ("time", "open", "high", "low", "close"))
     ]
     try:
         closed.sort(key=lambda c: candle_timestamp(c["time"]))
-    except ValueError as exc:
-        return None, f"OTCFeed vaxt formatı xətası: {exc}"
-    if len(closed) < 40:
-        return None, f"Tamamlanmış şam sayı azdır: {len(closed)}"
-    recent = closed[-10:]
+    except (ValueError, TypeError, OverflowError) as exc:
+        return None, f"Şam vaxtı formatı xətası: {exc}"
+    if len(closed) < 100:
+        return None, f"Keyfiyyətli analiz üçün 100 tamamlanmış şam lazımdır; mövcud: {len(closed)}."
+    recent = closed[-20:]
     if any(candle_timestamp(recent[i]["time"]) - candle_timestamp(recent[i - 1]["time"]) != 60 for i in range(1, len(recent))):
-        return None, "Son şamlarda məlumat boşluğu var; gözləmək lazımdır."
+        return None, "Son 20 şamda zaman boşluğu var; siqnal bloklandı."
+
+    # Duplicate timestamps and invalid OHLC data are rejected before indicators.
+    times = [candle_timestamp(c["time"]) for c in closed]
+    if len(times) != len(set(times)):
+        return None, "Təkrarlanan şam vaxtı aşkarlandı; məlumat yoxlanmalıdır."
+    for c in closed:
+        o, h, l, cl = (float(c[k]) for k in ("open", "high", "low", "close"))
+        if min(o, h, l, cl) <= 0 or h < max(o, cl) or l > min(o, cl) or h < l:
+            return None, "Qiymət şamında uyğunsuz OHLC məlumatı var."
 
     closes = [float(c["close"]) for c in closed]
-    fast, slow = ema(closes, 9), ema(closes, 21)
-    strength = rsi(closes, 14)
-    macd_line, macd_hist = macd(closes)
-    if None in (fast, slow, strength, macd_line, macd_hist):
-        return None, "İndikatorları hesablamaq üçün məlumat çatmır."
-
     last = closed[-1]
-    candle_open, candle_close = float(last["open"]), float(last["close"])
-    candle_high, candle_low = float(last["high"]), float(last["low"])
-    candle_range = max(candle_high - candle_low, 1e-12)
-    body_ratio = abs(candle_close - candle_open) / candle_range
-    momentum_up = closes[-1] > closes[-2] > closes[-3]
-    momentum_down = closes[-1] < closes[-2] < closes[-3]
+    price = closes[-1]
+    e9, e21, e50 = ema(closes, 9), ema(closes, 21), ema(closes, 50)
+    strength, macd_line, macd_hist = rsi(closes), *macd(closes)
+    bands, stoch, volatility, trend_strength = bollinger(closes), stochastic(closed), atr(closed), adx(closed)
+    five = aggregate_candles(closed)
+    five_closes = [c["close"] for c in five]
+    if len(five_closes) < 25:
+        return None, "5 dəqiqəlik trend təsdiqi üçün yetərli ardıcıl şam yoxdur."
+    e5_fast, e5_slow = ema(five_closes, 9), ema(five_closes, 21)
+    if any(v is None for v in (e9, e21, e50, strength, macd_line, macd_hist, bands, stoch, volatility, trend_strength, e5_fast, e5_slow)):
+        return None, "İndikatorlar üçün məlumat kifayət etmir."
 
     buy = sell = 0
-    reasons_buy, reasons_sell = [], []
-    if fast > slow:
-        buy += 25
-        reasons_buy.append("EMA trendi yuxarı")
-    elif fast < slow:
-        sell += 25
-        reasons_sell.append("EMA trendi aşağı")
-    if macd_hist > 0 and macd_line > 0:
-        buy += 20
-        reasons_buy.append("MACD müsbət")
-    elif macd_hist < 0 and macd_line < 0:
-        sell += 20
-        reasons_sell.append("MACD mənfi")
-    if 50 <= strength <= 68:
-        buy += 15
-        reasons_buy.append("RSI alış zonasında")
-    elif 32 <= strength <= 50:
-        sell += 15
-        reasons_sell.append("RSI satış zonasında")
-    if momentum_up:
-        buy += 15
-        reasons_buy.append("3 şamlıq yüksəliş")
-    elif momentum_down:
-        sell += 15
-        reasons_sell.append("3 şamlıq eniş")
-    if candle_close > candle_open and body_ratio >= 0.35:
-        buy += 15
-        reasons_buy.append("Təsdiqləyici yaşıl şam")
-    elif candle_close < candle_open and body_ratio >= 0.35:
-        sell += 15
-        reasons_sell.append("Təsdiqləyici qırmızı şam")
+    buy_reasons, sell_reasons = [], []
+    def add(condition, points, side, reason):
+        nonlocal buy, sell
+        if condition:
+            if side == "BUY":
+                buy += points
+                buy_reasons.append(reason)
+            else:
+                sell += points
+                sell_reasons.append(reason)
 
-    ranges = [float(c["high"]) - float(c["low"]) for c in closed[-21:-1]]
-    avg_range = sum(ranges) / len(ranges) if ranges else 0
-    if avg_range > 0 and candle_range > avg_range * 2.5:
-        return None, "Son şam həddən artıq dəyişkəndir; GÖZLƏ."
+    add(e9 > e21 > e50, 15, "BUY", "1m EMA trendi yuxarı")
+    add(e9 < e21 < e50, 15, "SELL", "1m EMA trendi aşağı")
+    add(e5_fast > e5_slow, 20, "BUY", "5m trend təsdiqi yuxarı")
+    add(e5_fast < e5_slow, 20, "SELL", "5m trend təsdiqi aşağı")
+    add(macd_line > 0 and macd_hist > 0, 15, "BUY", "MACD müsbət")
+    add(macd_line < 0 and macd_hist < 0, 15, "SELL", "MACD mənfi")
+    add(52 <= strength <= 68, 10, "BUY", "RSI alış istiqamətini təsdiqləyir")
+    add(32 <= strength <= 48, 10, "SELL", "RSI satış istiqamətini təsdiqləyir")
+    add(stoch > 55 and stoch < 85, 10, "BUY", "Stochastic yüksəliş zonasında")
+    add(stoch < 45 and stoch > 15, 10, "SELL", "Stochastic eniş zonasında")
+    add(price > bands[0], 5, "BUY", "Qiymət Bollinger orta xəttindən yuxarı")
+    add(price < bands[0], 5, "SELL", "Qiymət Bollinger orta xəttindən aşağı")
+
+    candle_range = max(float(last["high"]) - float(last["low"]), 1e-12)
+    body = abs(price - float(last["open"]))
+    body_ratio = body / candle_range
+    momentum_up = closes[-1] > closes[-2] > closes[-3]
+    momentum_down = closes[-1] < closes[-2] < closes[-3]
+    add(price > float(last["open"]) and body_ratio >= 0.5 and momentum_up, 10, "BUY", "Güclü yaşıl şam və momentum")
+    add(price < float(last["open"]) and body_ratio >= 0.5 and momentum_down, 10, "SELL", "Güclü qırmızı şam və momentum")
+
+    # Avoid flat, overextended, or unusually volatile conditions.
+    if trend_strength < 16:
+        return None, f"Trend zəifdir (ADX {trend_strength:.1f}); GÖZLƏ."
+    avg_range = sum(true_ranges(closed[-21:-1])) / 20
+    if avg_range and candle_range > avg_range * 2.2:
+        return None, "Son şamda kəskin sıçrayış var; GÖZLƏ."
+    if volatility / price > 0.003:
+        return None, "Volatillik normadan yüksəkdir; GÖZLƏ."
+    if (strength >= 75 and buy > sell) or (strength <= 25 and sell > buy):
+        return None, f"RSI həddindən artıq zonadadır ({strength:.1f}); gecikmiş giriş bloklandı."
+
+    # Require strong alignment, a meaningful score gap, and non-overbought stochastic.
+    direction, reasons = None, []
+    score = max(buy, sell)
+    if buy >= 75 and buy - sell >= 25 and stoch < 85:
+        direction, reasons = "BUY", buy_reasons
+    elif sell >= 75 and sell - buy >= 25 and stoch > 15:
+        direction, reasons = "SELL", sell_reasons
 
     payout = data.get("payout", {}) if isinstance(data, dict) else {}
     payout_value = payout.get("value") if isinstance(payout, dict) else None
     if isinstance(payout, dict) and payout.get("active") is False:
         return None, "Aktiv hazırda ticarət üçün bağlı görünür."
 
-    direction = None
-    score = max(buy, sell)
-    if buy >= 75 and buy - sell >= 15:
-        direction, reasons = "BUY", reasons_buy
-    elif sell >= 75 and sell - buy >= 15:
-        direction, reasons = "SELL", reasons_sell
-    else:
-        reasons = []
-
     details = (
-        f"Analiz balı: {score}/90 (qazanc ehtimalı deyil)\n"
-        f"RSI: {strength:.1f} | EMA9: {'yuxarı' if fast > slow else 'aşağı' if fast < slow else 'bərabər'} EMA21\n"
+        f"Analiz balı: {score}/100 (qazanc ehtimalı deyil)\n"
+        f"RSI: {strength:.1f} | Stochastic: {stoch:.1f} | ADX: {trend_strength:.1f}\n"
+        f"EMA 9/21/50: {'yuxarı' if e9 > e21 > e50 else 'aşağı' if e9 < e21 < e50 else 'qarışıq'}\n"
+        f"5m trend: {'BUY' if e5_fast > e5_slow else 'SELL' if e5_fast < e5_slow else 'neytral'}\n"
         f"MACD histogramı: {macd_hist:.6g}\n"
-        f"Təsdiqlər: {', '.join(reasons) if reasons else 'kifayət deyil'}"
+        f"Təsdiqlər: {', '.join(reasons) if reasons else 'güclü təsdiq yoxdur'}"
     )
     if payout_value is not None:
         details += f"\nPayout: {payout_value}%"
-    details += "\nMənbə: OTCFeed / Pocket Option | Şam: 1m"
+    details += "\nMənbə: OTCFeed | Analiz: 1m + 5m | Rejim: manual"
     return (direction, details), None
 
 
 def main():
-    # Yalnız veb paneli başladılır; Telegram botu işə salınmır.
     from dashboard import start_dashboard
     start_dashboard()
 
