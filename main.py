@@ -285,7 +285,7 @@ def analyse():
         SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
         return chosen
     result={"signal":"WAIT","symbol":"Bütün OTC cütləri","price":None,"buy_score":0,"sell_score":0,
-      "historical_test":None,"scan":{"pairs_total":len(pairs),"pairs_checked":len(pairs)-len(errors),"signals_found":0,"preparing":0,"errors":len(errors)},
+      "historical_test":None,"scan":{"pairs_total":len(pairs),"pairs_in_batch":len(batch),"pairs_checked":len(batch)-len(errors),"signals_found":0,"preparing":0,"errors":len(errors)},
       "indicators":{},"last_candle_utc":None,"next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
       "note":"Hazırda bu skan qrupunda uyğun OTC setup yoxdur. Cütlər növbəli qaydada yoxlanılır; növbəti skanda başqa cütlər yoxlanacaq."}
     SCAN_CACHE=dict(result); SCAN_CACHE_AT=time.monotonic()
