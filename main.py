@@ -325,7 +325,7 @@ def analyse(symbol):
         f"⏱ Müddət: M1\\n"
         f"💵 Cari qiymət: {price:.6g}\\n"
         f"📢 İstiqamət: {direction_label}\\n"
-        f"🔥 Analiz gücü: {score}/85 — {strength_label} (faiz/proqnoz deyil)\\n"
+        f"🔥 Analiz gücü: {score}/95 — {strength_label} (faiz/proqnoz deyil)\\n"
         f"📡 Mənbə: OTCFeed · OHLC texniki analiz\\n"
         f"━━━━━━━━━━━━━━━━\\n"
         f"📊 Texniki icmal:\\n"
