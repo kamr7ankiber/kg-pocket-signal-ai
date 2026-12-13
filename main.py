@@ -7,6 +7,7 @@ app=Flask(__name__,static_folder="static")
 KEY=os.getenv("OTCFEED_API_KEY","")
 BASE="https://otcfeed.com"
 API_LAST_CALL=0.0
+API_COOLDOWN_UNTIL=0.0
 API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.2"))
 SCAN_CACHE=None
 SCAN_CACHE_AT=0.0
@@ -17,7 +18,10 @@ def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
     h={"Accept":"application/json","User-Agent":"KG-Pocket-Signal-AI/4.0"}
     if KEY: h["Authorization"]="Bearer "+KEY
-    global API_LAST_CALL
+    global API_LAST_CALL, API_COOLDOWN_UNTIL
+    if time.monotonic()<API_COOLDOWN_UNTIL:
+        remaining=int(API_COOLDOWN_UNTIL-time.monotonic())+1
+        raise RuntimeError("OTCFeed limit fasiləsindədir. "+str(remaining)+" saniyə sonra yenidən yoxlanacaq.")
     wait=API_MIN_INTERVAL-(time.monotonic()-API_LAST_CALL)
     if wait>0: time.sleep(wait)
     req=urllib.request.Request(url,headers=h)
@@ -29,7 +33,10 @@ def api(path,params=None):
         API_LAST_CALL=time.monotonic()
         if e.code==429:
             retry=e.headers.get("Retry-After","60")
-            raise RuntimeError("OTCFeed sorğu limitini aşdı (429). Təxminən "+str(retry)+" saniyə gözləyin; bot sorğu sayını azaldıb.")
+            try: cooldown=max(30,min(300,int(retry)))
+            except (TypeError,ValueError): cooldown=60
+            API_COOLDOWN_UNTIL=time.monotonic()+cooldown
+            raise RuntimeError("OTCFeed sorğu limitini aşdı (429). "+str(cooldown)+" saniyə fasilə verildi.")
         raise RuntimeError("OTCFeed HTTP xətası: "+str(e.code))
     if isinstance(data,dict) and data.get("ok") is False: raise RuntimeError(data.get("error","OTCFeed xətası"))
     return data
@@ -260,6 +267,8 @@ def analyse():
                   "note":"İlkin uyğunluq var, tam giriş təsdiqi yoxdur. BUY/SELL siqnalını gözlə."})
         except Exception as e:
             errors.append({"symbol":symbol,"error":str(e)})
+            if "429" in str(e) or "limit fasiləsindədir" in str(e):
+                break
     if candidates:
         candidates.sort(key=lambda z:(z["historical_test"]["by_direction"][z["signal"]]["accuracy_pct"],z["buy_score"] if z["signal"]=="BUY" else z["sell_score"]),reverse=True)
         chosen=candidates[0]
@@ -271,7 +280,7 @@ def analyse():
     if preparations:
         preparations.sort(key=lambda z:max(z["buy_score"],z["sell_score"]),reverse=True)
         chosen=preparations[0]
-        chosen["scan"]={"pairs_total":len(pairs),"pairs_checked":len(pairs)-len(errors),"signals_found":0,"preparing":len(preparations),"errors":len(errors)}
+        chosen["scan"]={"pairs_total":len(pairs),"pairs_checked":len(batch)-len(errors),"signals_found":0,"preparing":len(preparations),"errors":len(errors)}
         chosen["scan"]["pairs_total"]=len(pairs); chosen["scan"]["pairs_in_batch"]=len(batch); chosen["scan"]["rotation"]="Növbəli skan"
         SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
         return chosen
