@@ -142,7 +142,7 @@ def analyse():
     now=int(datetime.now(timezone.utc).timestamp())
     if now-one[-1]["time"]>150:raise RuntimeError("1m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
     if now-five[-1]["time"]>600:raise RuntimeError("5m şamları köhnədir; canlı məlumat təsdiqlənmədi.")
-    # 15 saniyəlik müddət yalnız əməliyyatın expiry müddətidir; mənbə 15s şam vermir.
+    # Əməliyyat müddəti 1 dəqiqədir; analiz 1m və 5m bağlanmış şamlara əsaslanır.
     aligned=(m1["buy"]>=4 and m5["buy"]>=3) or (m1["sell"]>=4 and m5["sell"]>=3)
     # Əlavə indikatorlar hər iki zaman intervalında istiqaməti təsdiqləməlidir.
     extra_buy=x1["buy_extra"]>=2 and x5["buy_extra"]>=2
@@ -179,8 +179,8 @@ def analyse():
         "Şam modeli (1m)":x1["pattern"],"Əlavə BUY təsdiqi":str(x1["buy_extra"])+"/3 (1m), "+str(x5["buy_extra"])+"/3 (5m)",
         "Əlavə SELL təsdiqi":str(x1["sell_extra"])+"/3 (1m), "+str(x5["sell_extra"])+"/3 (5m)"},
       "last_candle_utc":datetime.fromtimestamp(last,timezone.utc).isoformat(),
-      "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":15,
-      "note":"Analiz 1m və 5m bağlanmış şamlarla aparılır: EMA, RSI, MACD, ADX, Stochastic, Bollinger Bands, ATR, CCI, Williams %R və şam modelləri. Əlavə təsdiqlər uyğun gəlməsə WAIT verilir. 15 saniyə əməliyyat müddətidir; gəlirə zəmanət yoxdur. Sayt əməliyyat açmır."}
+      "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
+      "note":"Analiz 1m və 5m bağlanmış şamlarla aparılır: EMA, RSI, MACD, ADX, Stochastic, Bollinger Bands, ATR, CCI, Williams %R və şam modelləri. Əlavə təsdiqlər uyğun gəlməsə WAIT verilir. 60 saniyə (1 dəqiqə) əməliyyat müddətidir; gəlirə zəmanət yoxdur. Sayt əməliyyat açmır."}
 
 @app.get("/")
 def home():return send_from_directory("static","index.html")
