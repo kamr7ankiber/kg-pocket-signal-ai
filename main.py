@@ -12,6 +12,7 @@ BASE_URL = "https://otcfeed.com"
 
 ASSETS = {
     "EURUSD_otc": "EUR/USD OTC",
+    "USDCAD_otc": "USD/CAD OTC",
 }
 
 
