@@ -198,7 +198,7 @@ def historical_test(one, five):
     decided=wins+losses
     return {"samples":checked,"wins":wins,"losses":losses,"ties":ties,
       "accuracy_pct":round(wins/decided*100,1) if decided else None,
-      "status":"READY" if checked>=30 and decided>=25 else "INSUFFICIENT_DATA",
+      "status":"READY" if checked>=15 and decided>=12 else "INSUFFICIENT_DATA",
       "by_direction":{k:{**v,"accuracy_pct":round(v["wins"]/(v["wins"]+v["losses"])*100,1) if v["wins"]+v["losses"] else None} for k,v in by_direction.items()},
       "method":"Növbəti bağlanmış 1m şamın bağlanışı; payout/spread nəzərə alınmır."}
 
@@ -270,7 +270,11 @@ def analyse():
                 continue
             raw_signal=evaluate_setup(m1,m5,x1,x5)
             prep=preparation_direction(m1,m5,x1,x5)
-            test=historical_test(one,five) if raw_signal in ("BUY","SELL") else None
+            pending_direction=PENDING_SETUP.get("direction") if PENDING_SETUP and PENDING_SETUP.get("symbol")==symbol else None
+            confirm_ready=bool(pending_direction and prep==pending_direction and
+              ((pending_direction=="BUY" and m1["buy"]>=3 and m5["buy"]>=2 and m1["buy"]>m1["sell"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["buy_extra"]>=1 and x5["buy_extra"]>=1) or
+               (pending_direction=="SELL" and m1["sell"]>=3 and m5["sell"]>=2 and m1["sell"]>m1["buy"] and m1["adx"]>=14 and m5["adx"]>=12 and x1["sell_extra"]>=1 and x5["sell_extra"]>=1)))
+            test=historical_test(one,five) if raw_signal in ("BUY","SELL") or confirm_ready else None
             raw_label=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC",""); symbol_label=(raw_label[:3]+"/"+raw_label[3:] if len(raw_label)==6 and raw_label.isalpha() else raw_label.replace("_","/"))+" OTC"
             pending_match=bool(PENDING_SETUP and PENDING_SETUP.get("symbol")==symbol)
             candle_time=one[-1]["time"]
@@ -281,10 +285,10 @@ def analyse():
                       "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                       "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
                       "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
-                      "note":"Eyni cütdə növbəti bağlanmış 1 dəqiqəlik şam gözlənilir. Başqa cütə keçilmir."})
-                elif raw_signal==wanted:
+                      "note":"Eyni cüt üzrə yeni bağlanmış şam gözlənilir."})
+                elif confirm_ready:
                     direction=test["by_direction"][wanted] if test else {}
-                    enough=(test and test["status"]=="READY" and direction.get("accuracy_pct") is not None and direction.get("wins",0)+direction.get("losses",0)>=15)
+                    enough=(test and test["status"]=="READY" and direction.get("accuracy_pct") is not None and direction.get("wins",0)+direction.get("losses",0)>=8)
                     if enough and direction["accuracy_pct"]>=55 and LAST_SIGNAL_CANDLE.get(symbol)!=candle_time:
                         candidates.append({"signal":wanted,"symbol":symbol_label,"raw_symbol":symbol,"price":m1["close"],
                           "buy_score":m1["buy"],"sell_score":m1["sell"],"historical_test":test,
@@ -296,16 +300,21 @@ def analyse():
                             "MACD (1m)":"Bullish" if m1["macd"][0]>m1["macd"][1] else "Bearish",
                             "CCI 20 (1m)":round(x1["cci"],2),"Williams %R (1m)":round(x1["willr"],2),
                             "Şam modeli (1m)":x1["pattern"]},
-                          "note":"Eyni cüt üzrə növbəti bağlanmış şamda istiqamət təsdiqləndi; yenə də nəticəyə zəmanət yoxdur."})
-                    elif prep==wanted:
+                          "note":"Eyni OTC cütündə növbəti bağlanmış şam orta səviyyəli texniki və tarixi filtrləri keçdi. Nəticəyə zəmanət yoxdur."})
+                    else:
                         PENDING_SETUP={"symbol":symbol,"direction":wanted,"candle_time":candle_time,"created_at":now_mono}
-                        preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"buy_score":m1["buy"],"sell_score":m1["sell"],
+                        preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
                           "historical_test":test,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
                           "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
                           "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
-                          "note":"İlkin istiqamət davam edir, lakin tarixi filtr tam təsdiq vermədi. Hələ əməliyyat siqnalı yoxdur."})
-                    else:
-                        PENDING_SETUP=None
+                          "note":"Texniki istiqamət davam edir, tarixi keyfiyyət filtri hələ kifayət etmir; təsdiq gözlənilir."})
+                elif prep==wanted:
+                    PENDING_SETUP={"symbol":symbol,"direction":wanted,"candle_time":candle_time,"created_at":now_mono}
+                    preparations.append({"signal":"PREPARE "+wanted,"symbol":symbol_label,"raw_symbol":symbol,"buy_score":m1["buy"],"sell_score":m1["sell"],
+                      "historical_test":None,"last_candle_utc":datetime.fromtimestamp(candle_time,timezone.utc).isoformat(),
+                      "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":60,
+                      "indicators":{"ADX 14 (1m)":round(m1["adx"],2),"ADX 14 (5m)":round(m5["adx"],2)},
+                      "note":"İlkin istiqamət qalır, lakin təsdiq şərtləri hələ tamamlanmayıb."})
                 else:
                     PENDING_SETUP=None
             elif raw_signal in ("BUY","SELL") or prep:
