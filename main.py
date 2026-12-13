@@ -201,7 +201,7 @@ def analyse():
             raw_signal=evaluate_setup(m1,m5,x1,x5)
             prep=preparation_direction(m1,m5,x1,x5)
             test=historical_test(one,five) if raw_signal in ("BUY","SELL") or prep else None
-            symbol_label=symbol.split(".")[-1].replace("_OTC","").replace("_","/").upper()+" OTC"
+            raw_label=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC",""); symbol_label=(raw_label[:3]+"/"+raw_label[3:] if len(raw_label)==6 and raw_label.isalpha() else raw_label.replace("_","/"))+" OTC"
             if raw_signal in ("BUY","SELL"):
                 direction=test["by_direction"][raw_signal] if test else {}
                 enough=(test and test["status"]=="READY" and direction.get("accuracy_pct") is not None and direction.get("wins",0)+direction.get("losses",0)>=15)
