@@ -9,10 +9,6 @@ BASE="https://otcfeed.com"
 API_LAST_CALL=0.0
 API_COOLDOWN_UNTIL=0.0
 API_MIN_INTERVAL=float(os.getenv("OTCFEED_MIN_INTERVAL","1.8"))
-SCAN_CACHE=None
-SCAN_CACHE_AT=0.0
-SCAN_CURSOR=0
-SCAN_CACHE_TTL=20
 
 def api(path,params=None):
     url=BASE+path+("?"+urllib.parse.urlencode(params or {}) if params else "")
@@ -26,7 +22,7 @@ def api(path,params=None):
     if wait>0: time.sleep(wait)
     req=urllib.request.Request(url,headers=h)
     try:
-        with urllib.request.urlopen(req,timeout=12) as r:
+        with urllib.request.urlopen(req,timeout=5) as r:
             API_LAST_CALL=time.monotonic()
             data=json.loads(r.read().decode())
     except HTTPError as e:
@@ -41,213 +37,204 @@ def api(path,params=None):
     if isinstance(data,dict) and data.get("ok") is False: raise RuntimeError(data.get("error","OTCFeed xətası"))
     return data
 
-def ts(v):
-    try:return int(float(v))
-    except (TypeError,ValueError):
-        d=datetime.fromisoformat(str(v).replace("Z","+00:00"))
-        if d.tzinfo is None:d=d.replace(tzinfo=timezone.utc)
-        return int(d.timestamp())
 
-def ema(a,n):
-    if len(a)<n:return None
-    k=2/(n+1);v=a[0]
-    for x in a[1:]:v=k*x+(1-k)*v
-    return v
+import hashlib, threading
 
-def rsi(a,n=14):
-    if len(a)<=n:return None
-    d=[a[i]-a[i-1] for i in range(1,len(a))]
-    g=max(d[0],0);l=max(-d[0],0)
-    for x in d[1:]:
-        g=(1-1/n)*g+(1/n)*max(x,0)
-        l=(1-1/n)*l+(1/n)*max(-x,0)
-    return 100 if l==0 else 100-100/(1+g/l)
+PAIR_HASH="7a63588404b50eda2723cb4a13c96a7d0c7aa2f1925e7640e4de3b02b1fdfea1"
+TOKEN=os.getenv("TELEGRAM_BOT_TOKEN","").strip()
+EXPECTED="kasimootcsignal_bot"
+PAIRS=["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD","EURGBP","EURJPY","GBPJPY","AUDJPY","EURCHF","EURAUD","EURCAD","EURNZD","GBPAUD","GBPCAD","GBPCHF","GBPNZD","AUDCAD","AUDCHF","AUDNZD","CADJPY","NZDJPY","NZDCAD"]
+"""Closed M1 bars only, aligned to UTC. Experimental demo rules."""
+import math
 
-def macd(a):
-    if len(a)<40:return None
-    line=[ema(a[:i],12)-ema(a[:i],26) for i in range(26,len(a)+1)]
-    s=ema(line,9)
-    return (line[-1],s) if s is not None else None
+def ema(xs,n):
+    values=[xs[0]]
+    for x in xs[1:]:
+        values.append(values[-1]+2*(x-values[-1])/(n+1))
+    return values
 
-def calc_metrics(cs, min_score=4, atr_min_ratio=0.0003):
-    closes=[x["close"] for x in cs]
-    if len(cs)<205: raise RuntimeError("EMA 200 üçün ən azı 205 bağlanmış şam tələb olunur.")
-    e20,e50,e200=ema(closes,20),ema(closes,50),ema(closes,200)
-    rv=rsi(closes,14); mc=macd(closes)
-    recent=closes[-20:]; mid=sum(recent)/20
-    sd=math.sqrt(sum((v-mid)**2 for v in recent)/19)
-    upper=mid+2*sd; lower=mid-2*sd
-    trs=[]
-    for i in range(1,len(cs)):
-        cur,prev=cs[i],cs[i-1]
-        trs.append(max(cur["high"]-cur["low"],abs(cur["high"]-prev["close"]),abs(cur["low"]-prev["close"])))
-    alpha=1/14; atr_now=trs[0]
-    for trv in trs[1:]: atr_now=alpha*trv+(1-alpha)*atr_now
-    # MACD histogram və əvvəlki histogram
-    fast=[ema(closes[:i],12) for i in range(1,len(closes)+1)]
-    slow=[ema(closes[:i],26) for i in range(1,len(closes)+1)]
-    ml=[fast[i]-slow[i] for i in range(25,len(closes))]
-    ms=ema(ml,9); prev_ms=ema(ml[:-1],9)
-    if any(v is None for v in (e20,e50,e200,rv,mc,ms,prev_ms)):
-        raise RuntimeError("İndikator məlumatı kifayət deyil.")
-    hist=ml[-1]-ms; prev_hist=ml[-2]-prev_ms
-    active=(atr_now/closes[-1])>atr_min_ratio
-    up=sum([closes[-1]>e200,e20>e50,50<rv<70,hist>0 and hist>prev_hist,closes[-1]>mid])
-    dn=sum([closes[-1]<e200,e20<e50,30<rv<50,hist<0 and hist<prev_hist,closes[-1]<mid])
-    signal="CALL" if up>=min_score and up>dn and active else "PUT" if dn>=min_score and dn>up and active else None
-    return {"close":closes[-1],"ema20":e20,"ema50":e50,"ema200":e200,"rsi":rv,
-      "macd":ml[-1],"macd_signal":ms,"hist":hist,"prev_hist":prev_hist,
-      "bb_mid":mid,"bb_upper":upper,"bb_lower":lower,"atr":atr_now,
-      "atr_ratio":atr_now/closes[-1],"active":active,"score_up":up,"score_dn":dn,"signal":signal}
+def rsi(xs,n=14):
+    changes=[b-a for a,b in zip(xs,xs[1:])]
+    up=sum(max(x,0) for x in changes[:n])/n
+    down=sum(max(-x,0) for x in changes[:n])/n
+    for x in changes[n:]:
+        up=(up*(n-1)+max(x,0))/n
+        down=(down*(n-1)+max(-x,0))/n
+    return 100*up/(up+down) if up+down else 50
 
-def get_candles(symbol, tf, seconds, minimum):
-    raw=api("/v1/candles",{"symbol":symbol,"tf":tf,"limit":250})
-    by_time={}
-    for x in raw.get("candles",[]) if isinstance(raw,dict) else []:
-        if not isinstance(x,dict) or x.get("complete") is not True or any(x.get(k) is None for k in ("time","open","high","low","close")):continue
-        try:
-            c={k:float(x[k]) for k in ("open","high","low","close")}
-            c["time"]=ts(x["time"])
-        except (TypeError,ValueError,OverflowError):
-            continue
-        if min(c["open"],c["high"],c["low"],c["close"])<=0 or c["high"]<max(c["open"],c["close"]) or c["low"]>min(c["open"],c["close"]):continue
-        by_time[c["time"]]=c
-    ordered=[by_time[k] for k in sorted(by_time)]
-    if not ordered:raise RuntimeError(f"{tf} üçün etibarlı bağlanmış şam tapılmadı.")
-    # Köhnə tarixçədəki boşluq siqnalı dayandırmasın: yalnız ən son fasiləsiz ardıcıllıq götürülür.
-    segment=[ordered[-1]]
-    for candle in reversed(ordered[:-1]):
-        if segment[0]["time"]-candle["time"]!=seconds:
-            break
-        segment.insert(0,candle)
-    if len(segment)<minimum:
-        raise RuntimeError(f"{tf} üzrə son fasiləsiz şam sayı azdır: {len(segment)}/{minimum}. Feed tarixçəsi hələ dolmayıb.")
-    return segment
+def analyze(rows,end):
+    # rows are (minute start, open, close)
+    idx={t:(o,c) for t,o,c in rows if t<end}
+    if end%60 or any(t not in idx for t in range(end-250*60,end,60)):
+        return 0,'M1 tarixçəsi natamamdır'
+    if any(not math.isfinite(x) or x<=0 for row in idx.values() for x in row):
+        return 0,'Qiymət etibarsızdır'
+    def closes(n):
+        edge=end-end%(n*60)
+        return [idx[t-60][1] for t in range(edge-47*n*60,edge+1,n*60)]
+    five,three,one=map(closes,[5,3,1])
+    fast,slow=ema(five,9)[-1],ema(five,21)[-1]
+    trend=1 if fast>slow and five[-1]>fast else -1 if fast<slow and five[-1]<fast else 0
+    line=[a-b for a,b in zip(ema(three,12),ema(three,26))]
+    hist=line[-1]-ema(line,9)[-1]
+    momentum=1 if hist>0 else -1 if hist<0 else 0
+    strength=rsi(one)
+    o,c=idx[end-60]
+    entry=1 if c>o and 52<=strength<=70 else -1 if c<o and 30<=strength<=48 else 0
+    arrow={1:'↑',-1:'↓',0:'–'}
+    detail=(f'M5 EMA 9/21 {arrow[trend]} • M3 MACD {arrow[momentum]}'
+            f'\nM1 RSI {strength:.1f} + şam {arrow[entry]}')
+    return (trend if trend==momentum==entry else 0),detail
 
-def historical_test(one, expiry_candles=3, payout=0.80):
-    wins=losses=ties=0
-    by_direction={"CALL":{"wins":0,"losses":0},"PUT":{"wins":0,"losses":0}}
-    checked=0
-    for i in range(204,len(one)-expiry_candles):
-        try: m=calc_metrics(one[:i+1])
-        except Exception: continue
-        sig=m["signal"]
-        if sig not in ("CALL","PUT"): continue
-        entry=one[i]["close"]; future=one[i+expiry_candles]["close"]; checked+=1
-        if abs(future-entry)<max(entry*0.000001,1e-10): ties+=1
-        elif (sig=="CALL" and future>entry) or (sig=="PUT" and future<entry):
-            wins+=1; by_direction[sig]["wins"]+=1
-        else: losses+=1; by_direction[sig]["losses"]+=1
-    decided=wins+losses
-    return {"samples":checked,"wins":wins,"losses":losses,"ties":ties,
-      "accuracy_pct":round(wins/decided*100,1) if decided else None,
-      "break_even_pct":round(100/(1+payout),1),
-      "estimated_pnl_per_unit":round(wins*payout-losses,2),
-      "status":"READY" if checked else "INSUFFICIENT_DATA",
-      "by_direction":{k:{**v,"accuracy_pct":round(v["wins"]/(v["wins"]+v["losses"])*100,1) if v["wins"]+v["losses"] else None} for k,v in by_direction.items()},
-      "method":"Siqnal şamından 3 bağlanmış 1m şam sonrakı bağlanış; payout fərziyyəsi 80%, real payout/spread nəzərə alınmır."}
+lock=threading.Lock()
+cache={}
+state={"telegram":"starting","feed":"pending"}
+owner=os.getenv("OWNER_ID","")
+pair="EURUSD"
+active=False
 
-LAST_SIGNAL_CANDLE = {}
-GLOBAL_SIGNAL_LOCK_UNTIL = 0.0
+def clock(t):
+    return time.strftime("%H:%M:%S",time.gmtime(t))
 
-def analyse():
-    global LAST_SIGNAL_CANDLE, SCAN_CACHE, SCAN_CACHE_AT, SCAN_CURSOR, GLOBAL_SIGNAL_LOCK_UNTIL
-    if SCAN_CACHE is not None and time.monotonic()-SCAN_CACHE_AT<SCAN_CACHE_TTL:
-        cached=dict(SCAN_CACHE)
-        cached["scan"]=dict(cached.get("scan",{}),cached=True,cache_age_seconds=int(time.monotonic()-SCAN_CACHE_AT))
-        return cached
-    now_mono=time.monotonic()
-    if now_mono<GLOBAL_SIGNAL_LOCK_UNTIL:
-        return {"signal":"WAIT","symbol":"Bütün OTC cütləri","price":None,"buy_score":0,"sell_score":0,
-          "historical_test":None,"scan":{"pairs_total":25,"pairs_in_batch":0,"pairs_checked":0,"signals_found":0,"errors":0,"rotation":"60 saniyəlik fasilə"},
-          "indicators":{},"last_candle_utc":None,"next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":180,
-          "note":"Son siqnaldan sonra 60 saniyəlik təkrar siqnal fasiləsi."}
-    if not KEY: raise RuntimeError("OTCFEED_API_KEY dəyişəni əlavə edilməyib.")
-    sy=api("/v1/symbols"); items=sy.get("symbols",[]) if isinstance(sy,dict) else []
-    preferred=["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD","EURGBP","EURJPY","GBPJPY","AUDJPY","EURCHF","EURAUD","EURCAD","EURNZD","GBPAUD","GBPCAD","GBPCHF","GBPNZD","AUDCAD","AUDCHF","AUDNZD","CADJPY","NZDJPY","NZDCAD"]
-    ranked=[]
-    for x in items:
-        if not isinstance(x,dict): continue
-        symbol=str(x.get("symbol","")).strip()
-        broker=str(x.get("broker","")).lower().replace("_","").replace(" ","")
-        if not (broker in ("pocketoption","pocketoptionotc","po") or symbol.lower().startswith("po.")): continue
-        if not symbol.lower().endswith("_otc"): continue
-        raw=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC","")
-        if raw not in preferred: continue
-        payout=None
-        for field in ("payout","payout_percent","payoutPercentage","profit","profit_percent","return_percent"):
+def snapshot(code):
+    # Serialize website and Telegram requests and share each minute's result.
+    with lock:
+        now=time.time()
+        edge=int(now//60)*60
+        if code in cache and cache[code][0]==edge:
+            d=cache[code][1].copy()
+        else:
+            symbol="po."+code+"_otc"
+            d=dict(symbol=code+" OTC",signal="WAIT",expiry_seconds=15,
+                   last="—",checked=clock(now),price=None,detail="M1 • M3 • M5",
+                   valid_until=0,note="Məlumat gözlənilir")
             try:
-                value=float(x.get(field))
-                if 0<value<=1000: payout=value; break
-            except (TypeError,ValueError): pass
-        ranked.append((symbol,payout,preferred.index(raw)))
-    ranked.sort(key=lambda z:(z[1] is None,-(z[1] or 0),z[2]))
-    pairs=[z[0] for z in ranked[:25]]
-    if not pairs: raise RuntimeError("Seçilmiş valyuta OTC cütləri OTCFeed kataloqunda tapılmadı.")
-    batch_size=max(1,min(6,int(os.getenv("OTCFEED_PAIRS_PER_SCAN","3"))))
-    if SCAN_CURSOR>=len(pairs): SCAN_CURSOR=0
-    batch=pairs[SCAN_CURSOR:SCAN_CURSOR+batch_size]
-    if len(batch)<batch_size: batch+=pairs[:batch_size-len(batch)]
-    SCAN_CURSOR=(SCAN_CURSOR+batch_size)%len(pairs)
-    candidates=[]; errors=[]
-    now=int(datetime.now(timezone.utc).timestamp())
-    for symbol in batch:
+                if not KEY:raise RuntimeError("key")
+                raw=api("/v1/candles",dict(symbol=symbol,tf="1m",limit=300))
+                if raw.get("symbol")!=symbol or raw.get("tf")!="1m":raise ValueError()
+                bars=sorted((int(b["time"]),float(b["open"]),float(b["close"]))
+                            for b in raw["candles"] if b.get("complete") is True and b["time"]+60<=edge)
+                if not bars or len({t for t,o,c in bars})!=len(bars) or any(t%60 or not math.isfinite(o+c) or min(o,c)<=0 for t,o,c in bars):raise ValueError()
+                end=bars[-1][0]+60
+                d.update(price=bars[-1][2],last=clock(end))
+                side,details=analyze(bars,end)
+                d["detail"]=details.replace("\n"," • ")
+                if end!=edge:
+                    state["feed"]="delayed"
+                    d["note"]=f"Son şam {(edge-end)//60} dəqiqə geridədir. Yalnız tarixi analiz."
+                elif (raw.get("payout") or {}).get("active") is not True:
+                    state["feed"]="inactive"
+                    d["note"]="Açıq bazar təsdiqlənmədi."
+                else:
+                    state["feed"]="fresh"
+                    d["note"]="Üç intervalda uyğunluq yoxdur."
+                    if side and 0<=time.time()-edge<=2:
+                        d.update(signal="BUY" if side>0 else "SELL",valid_until=edge+2,
+                                 note="Demo • 15 saniyə • 2 saniyə gecikibsə burax.")
+                    elif side:d["note"]="Giriş vaxtı keçdi."
+            except Exception as exc:
+                state["feed"]="limited" if "429" in str(exc) else "unavailable"
+                d["note"]="OTCFeed limiti dolub." if state["feed"]=="limited" else "OTCFeed qiymətlərini yoxlamaq mümkün olmadı."
+            cache[code]=(edge,d.copy())
+        if d["signal"]!="WAIT" and time.time()>d["valid_until"]:
+            d.update(signal="WAIT",note="Giriş vaxtı keçdi.")
+        return d
+
+def tg(method,**params):
+    req=urllib.request.Request("https://api.telegram.org/bot"+TOKEN+"/"+method,json.dumps(params).encode(),{"Content-Type":"application/json"})
+    with urllib.request.urlopen(req,timeout=32 if method=="getUpdates" else 5) as resp:
+        return json.load(resp)["result"]
+
+def reply(chat,msg):
+    tg("sendMessage",chat_id=chat,text="KASIMO • DEMO\n"+msg,reply_markup={
+        "keyboard":[["EURUSD","GBPUSD","USDJPY"],["AUDCAD","EURGBP"],["/status","/start","/stop"]],
+        "resize_keyboard":True})
+
+def render(d):
+    return (d["symbol"]+" • "+d["signal"]+" • 15 s\n"+d["detail"]+"\n"+
+            d["checked"]+" UTC • "+d["note"])
+
+def handle(m):
+    global active,pair,owner
+    chat=m.get("chat",{})
+    if chat.get("type")!="private" or time.time()-m.get("date",0)>90:return
+    uid=str(chat["id"])
+    cmd=m.get("text","").strip()
+    if not owner and cmd.startswith("/start ") and hashlib.sha256(cmd[7:].encode()).hexdigest()==PAIR_HASH:
+        owner=uid
+    if uid!=owner:return
+    if cmd=="/stop":
+        active=False
+        return reply(uid,"Avtomatik izləmə dayandı.")
+    if cmd.upper() in PAIRS:pair=cmd.upper()
+    if cmd.split(" ")[0]=="/start" or cmd.upper() in PAIRS:
+        active=True
+        return reply(uid,pair+" OTC • M1 + M3 + M5\nHər dəqiqə yoxlanır. Müddət 15 s. Gecikmiş qiymətlə siqnal verilmir.\n/status ilə yoxla.")
+    if cmd=="/status":
+        return reply(uid,render(snapshot(pair)))
+    reply(uid,"Cüt seç və ya /start yaz.")
+
+def poll():
+    offset=0
+    while True:
         try:
-            one=get_candles(symbol,"1m",60,205)
-            if now-one[-1]["time"]>150: continue
-            m=calc_metrics(one)
-            raw=symbol.split(".")[-1].upper().replace("_OTC","").replace("-OTC","")
-            label=(raw[:3]+"/"+raw[3:] if len(raw)==6 and raw.isalpha() else raw.replace("_","/"))+" OTC"
-            if m["signal"] in ("CALL","PUT") and LAST_SIGNAL_CANDLE.get(symbol)!=one[-1]["time"]:
-                hist=historical_test(one)
-                candidates.append({"signal":"BUY" if m["signal"]=="CALL" else "SELL","symbol":label,"raw_symbol":symbol,
-                  "price":m["close"],"buy_score":m["score_up"],"sell_score":m["score_dn"],"historical_test":hist,
-                  "last_candle_utc":datetime.fromtimestamp(one[-1]["time"],timezone.utc).isoformat(),
-                  "next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":180,
-                  "indicators":{"EMA 20 (1m)":round(m["ema20"],6),"EMA 50 (1m)":round(m["ema50"],6),
-                    "EMA 200 (1m)":round(m["ema200"],6),"RSI 14 (1m)":round(m["rsi"],2),
-                    "MACD histogram (1m)":round(m["hist"],8),
-                    "Bollinger Bands (1m)":f'Alt: {m["bb_lower"]:.6f} · Orta: {m["bb_mid"]:.6f} · Üst: {m["bb_upper"]:.6f}',
-                    "ATR 14 (1m)":round(m["atr"],8),"ATR / qiymət":str(round(m["atr_ratio"]*100,4))+"%",
-                    "Volatillik filtri":"Aktiv" if m["active"] else "Aşağı"},
-                  "note":"Confluence score: "+str(m["score_up"] if m["signal"]=="CALL" else m["score_dn"])+"/5. Son bağlanmış 1m şam; müddət 3 dəqiqə. Nəticəyə zəmanət yoxdur."})
-                LAST_SIGNAL_CANDLE[symbol]=one[-1]["time"]
+            if tg("getMe")["username"].lower()!=EXPECTED:
+                state["telegram"]="wrong_bot"
+                print("KASIMO telegram wrong_bot",flush=True)
+                return
+            if tg("getWebhookInfo").get("url"):
+                state["telegram"]="webhook_active"
+                print("KASIMO telegram webhook_active",flush=True)
+                return
+            state["telegram"]="ready"
+            print("KASIMO telegram verified",flush=True)
+            while True:
+                for update in tg("getUpdates",offset=offset,timeout=22,allowed_updates=["message"]):
+                    offset=update["update_id"]+1
+                    handle(update.get("message",{}))
         except Exception as e:
-            errors.append({"symbol":symbol,"error":str(e)})
-            if "429" in str(e) or "limit fasiləsindədir" in str(e): break
-    if candidates:
-        candidates.sort(key=lambda z:(z["historical_test"]["by_direction"]["CALL" if z["signal"]=="BUY" else "PUT"]["accuracy_pct"] or 0,max(z["buy_score"],z["sell_score"])),reverse=True)
-        chosen=candidates[0]
-        GLOBAL_SIGNAL_LOCK_UNTIL=time.monotonic()+60
-        chosen["scan"]={"pairs_total":len(pairs),"pairs_in_batch":len(batch),"pairs_checked":len(batch)-len(errors),
-          "signals_found":len(candidates),"errors":len(errors),"rotation":"Növbəli skan"}
-        SCAN_CACHE=dict(chosen); SCAN_CACHE_AT=time.monotonic()
-        return chosen
-    result={"signal":"WAIT","symbol":"Bütün OTC cütləri","price":None,"buy_score":0,"sell_score":0,
-      "historical_test":None,"scan":{"pairs_total":len(pairs),"pairs_in_batch":len(batch),"pairs_checked":len(batch)-len(errors),
-      "signals_found":0,"errors":len(errors),"rotation":"Növbəli skan"},"indicators":{},
-      "last_candle_utc":None,"next_entry_utc":datetime.now(timezone.utc).isoformat(),"expiry_seconds":180,
-      "note":"CALL/PUT üçün ən azı 4/5 uyğunluq və ATR volatillik filtri tələb olunur. Hazırda uyğun setup yoxdur."}
-    SCAN_CACHE=dict(result); SCAN_CACHE_AT=time.monotonic()
-    return result
+            state["telegram"]="error_"+str(getattr(e,"code","network"))
+            print("KASIMO telegram",state["telegram"],flush=True)
+            time.sleep(30)
+
+def monitor():
+    previous=None
+    while True:
+        time.sleep(60-time.time()%60+0.08)
+        if not active or not owner:
+            previous=None
+            continue
+        code=pair
+        try:
+            d=snapshot(code)
+            marker=(code,d["signal"])
+            if active and code==pair and marker!=previous and time.time()<=d["valid_until"]:
+                reply(owner,render(d))
+            previous=marker
+        except Exception:
+            print("KASIMO notification unavailable",flush=True)
 
 @app.get("/")
-def home():return send_from_directory("static","index.html")
+def home():
+    return send_from_directory("static","index.html",max_age=0)
+
 @app.get("/api/signal")
 def signal():
-    try:
-        response=jsonify({"ok":True,"data":analyse()})
-        response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"]="no-cache"
-        response.headers["Expires"]="0"
-        return response
-    except Exception as e:
-        response=jsonify({"ok":False,"error":str(e),"signal":"WAIT"})
-        response.status_code=503
-        response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"]="no-cache"
-        response.headers["Expires"]="0"
-        return response
+    code=PAIRS[int(time.time()//60)%len(PAIRS)]
+    return jsonify(ok=True,data=snapshot(code)),200,{"Cache-Control":"no-store"}
+
 @app.get("/health")
-def health():return jsonify({"ok":True,"service":"KG POCKET SIGNAL AI","mode":"read-only"})
+def health():
+    return jsonify(ok=True,service="KASIMO",version="mtf15",mode="read-only",**state)
+
+def boot():
+    if TOKEN:
+        threading.Thread(target=poll,daemon=True).start()
+        threading.Thread(target=monitor,daemon=True).start()
+    else:state["telegram"]="missing"
+    snapshot(pair)
+    print("KASIMO feed",state["feed"],flush=True)
+
+if not os.getenv("KASIMO_TEST"):
+    threading.Thread(target=boot,daemon=True).start()
 if __name__=="__main__":app.run(host="0.0.0.0",port=int(os.getenv("PORT","8080")))
